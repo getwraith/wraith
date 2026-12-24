@@ -25,17 +25,6 @@ updates:
       prefix: "chore(deps)"
 
   - package-ecosystem: npm
-    directory: "/services/docs/site"
-    schedule:
-      interval: weekly
-    labels: [dependencies]
-    commit-message:
-      prefix: "chore(deps)"
-    ignore:
-      # Docusaurus 3.10's mermaid theme requires layout-elk ^0.1.9.
-      - dependency-name: "@mermaid-js/layout-elk"
-
-  - package-ecosystem: npm
     directory: "/services/cli"
     schedule:
       interval: weekly

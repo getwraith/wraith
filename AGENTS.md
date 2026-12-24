@@ -1,11 +1,12 @@
 # Wraith — repository instructions
 
-Read these first:
+Read these first (documentation source lives in
+[`getwraith/wraith-website`](https://github.com/getwraith/wraith-website) under `docs/content/`):
 
-1. [`services/docs/content/architecture.md`](services/docs/content/architecture.md) — module boundaries and where code belongs.
-2. [`services/docs/content/coding-practices.md`](services/docs/content/coding-practices.md) — conventions, security/privacy rules, tests and verification.
-3. [`services/docs/content/agent-guide.md`](services/docs/content/agent-guide.md) — tool contracts, canonical MCP build sequence, recipe/workflow schemas and error handling.
-4. [`services/docs/content/staying-undetectable.md`](services/docs/content/staying-undetectable.md) — anonymity/proxy research, fingerprinting limits and scraping hygiene rules.
+1. [`architecture.md`](https://getwraith.github.io/wraith-website/docs/architecture/) — module boundaries and where code belongs.
+2. [`coding-practices.md`](https://github.com/getwraith/wraith-website/blob/main/docs/content/coding-practices.md) — conventions, security/privacy rules, tests and verification.
+3. [`agent-guide.md`](https://getwraith.github.io/wraith-website/docs/agent-guide/) — tool contracts, canonical MCP build sequence, recipe/workflow schemas and error handling.
+4. [`staying-undetectable.md`](https://github.com/getwraith/wraith-website/blob/main/docs/content/staying-undetectable.md) — anonymity/proxy research, fingerprinting limits and scraping hygiene rules.
 
 Hard rules for any change:
 

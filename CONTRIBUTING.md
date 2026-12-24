@@ -15,11 +15,12 @@ cp .env.example .env
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
 npm install --prefix services/web
-npm install --prefix services/docs/site
 ```
 
 Start the stack with `docker compose up -d --build`. The app is at
-http://localhost:3000 and the local docs are at http://localhost:3001/docs/.
+http://localhost:3000. Documentation is hosted at
+https://getwraith.github.io/wraith-website/docs/; its source lives in the
+[`getwraith/wraith-website`](https://github.com/getwraith/wraith-website) repository.
 
 ## Before opening a pull request
 
@@ -30,18 +31,19 @@ Run the checks that cover your change:
 node --test services/cli/test/*.test.mjs
 (cd services/orchestrator && go build ./... && go vet ./...)
 (cd services/web && npm run build)
-(cd services/docs/site && npm run build)
 .venv/bin/python scripts/smoke_new_stack.py   # when you change the stack or API
 ```
 
-`make test` wraps the unit, web, CLI and docs checks. For live scraping checks,
+`make test` wraps the unit, web and CLI checks. Documentation changes belong in
+[`getwraith/wraith-website`](https://github.com/getwraith/wraith-website) and are
+built with `npm ci && npm run build` in `docs/site`. For live scraping checks,
 see `scripts/scrape_matrix.py`.
 
 ## Pull request guidelines
 
 - Keep changes focused and include tests for bug fixes and new behavior.
-- Follow the conventions in `AGENTS.md` and
-  `services/docs/content/coding-practices.md`.
+- Follow the conventions in [`AGENTS.md`](AGENTS.md) and
+  [`coding-practices.md`](https://github.com/getwraith/wraith-website/blob/main/docs/content/coding-practices.md).
 - Target access must go through `anonymity.egress` and fail closed; never add a
   direct-network fallback.
 - MCP is the primary agent surface. Keep `wraith_mcp/server.py` and

@@ -57,9 +57,6 @@ def main() -> int:
     check("anonymous fetch", fetch.status_code == 200 and fetch.json().get("status_code") == 200, fetch.json().get("final_url", ""))
     render = session.post(f"{base}/api/v1/pages/render", headers=headers, json={"url": "https://example.com", "max_chars": 500, "include_html": False}, timeout=120)
     check("playwright render", render.status_code == 200 and render.json().get("title"), f"route={render.json().get('route')}")
-    docs_url = os.getenv("WRAITH_DOCS_URL", "http://127.0.0.1:3001").rstrip("/")
-    docs = requests.get(f"{docs_url}/docs/", timeout=10)
-    check("docs site", docs.status_code == 200 and "Wraith" in docs.text)
     print("smoke complete")
     return 0
 

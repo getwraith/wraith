@@ -57,15 +57,3 @@ jobs:
           cache-dependency-path: services/web/package-lock.json
       - run: cd services/web && npm ci && npm run build
       - run: node --test services/cli/test/*.test.mjs
-
-
-  docs:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: services/docs/site/package-lock.json
-      - run: cd services/docs/site && npm ci && npm run build

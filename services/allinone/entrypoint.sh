@@ -37,7 +37,7 @@ set +a
 : "${ADMIN_USERNAME:=admin}"
 : "${WRAITH_PUBLIC_URL:=http://localhost:${WRAITH_HTTP_PORT}}"
 : "${WRAITH_MCP_PUBLIC_URL:=${WRAITH_PUBLIC_URL%/}/mcp}"
-: "${WRAITH_DOCS_PUBLIC_URL:=${WRAITH_PUBLIC_URL%/}}"
+: "${WRAITH_DOCS_PUBLIC_URL:=https://getwraith.github.io/wraith-website}"
 : "${TOR_SOCKS:=socks5h://127.0.0.1:9050}"
 : "${TOR_CONTROL:=127.0.0.1:9051}"
 : "${EGRESS_MODE:=tor}"

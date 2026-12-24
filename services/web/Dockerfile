@@ -5,7 +5,7 @@ COPY services/web/package.json services/web/package-lock.json ./
 RUN npm ci
 COPY services/web/ ./
 ARG WRAITH_API_INTERNAL_URL=http://api:8000
-ARG WRAITH_DOCS_PUBLIC_URL=http://localhost:3001
+ARG WRAITH_DOCS_PUBLIC_URL=https://getwraith.github.io/wraith-website
 ENV WRAITH_API_INTERNAL_URL=$WRAITH_API_INTERNAL_URL WRAITH_DOCS_PUBLIC_URL=$WRAITH_DOCS_PUBLIC_URL
 RUN npm run build
 

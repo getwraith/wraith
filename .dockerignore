@@ -12,8 +12,5 @@ docs
 services/web/node_modules
 services/web/.next
 services/web/brand
-services/docs/site/node_modules
-services/docs/site/build
-services/docs/site/.docusaurus
 services/*/tests
 **/__pycache__

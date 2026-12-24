@@ -29,16 +29,8 @@ COPY services/web/package.json services/web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY services/web/ ./
 ARG WRAITH_API_INTERNAL_URL=http://127.0.0.1:8000
-ARG WRAITH_DOCS_PUBLIC_URL=
+ARG WRAITH_DOCS_PUBLIC_URL=https://getwraith.github.io/wraith-website
 ENV WRAITH_API_INTERNAL_URL=$WRAITH_API_INTERNAL_URL WRAITH_DOCS_PUBLIC_URL=$WRAITH_DOCS_PUBLIC_URL
-RUN npm run build
-
-FROM node-base AS docs-build
-WORKDIR /app/site
-COPY services/docs/site/package*.json ./
-RUN npm ci --no-audit --no-fund
-COPY services/docs/content /app/content
-COPY services/docs/site/ ./
 RUN npm run build
 
 FROM alpine:3.20 AS orchestrator-build
@@ -54,14 +46,14 @@ RUN GOPROXY=https://proxy.golang.org,direct go mod download
 COPY services/orchestrator/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/orchestrator .
 
-# One-click / all-in-one Wraith: web, API, MCP, docs, scheduler, PostgreSQL, Tor
+# One-click / all-in-one Wraith: web, API, MCP, scheduler, PostgreSQL, Tor
 # and nginx in a single container. Data (database, Tor state, generated internal
 # secrets) lives under /data; the first admin is created in /setup.
 FROM browser AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
     postgresql postgresql-client tor supervisor nginx nodejs openssl \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /app/web /app/docs /app/allinone /app/packages/core /app/services/api /app/services/worker /app/services/mcp /var/log/wraith /var/run/postgresql \
+    && mkdir -p /app/web /app/allinone /app/packages/core /app/services/api /app/services/worker /app/services/mcp /var/log/wraith /var/run/postgresql \
     && chown postgres:postgres /var/run/postgresql
 
 COPY --from=orchestrator-build /out/orchestrator /usr/local/bin/orchestrator
@@ -73,10 +65,9 @@ COPY services/allinone /app/allinone
 COPY --from=web-build /web/.next/standalone /app/web
 COPY --from=web-build /web/.next/static /app/web/.next/static
 COPY --from=web-build /web/public /app/web/public
-COPY --from=docs-build /app/site/build /app/docs
 COPY services/allinone/torrc /etc/wraith-torrc
 RUN chmod +x /app/allinone/entrypoint.sh /app/allinone/bin/*.sh /app/services/api/entrypoint.sh \
-    && ls /app/web/server.js /app/web/.next/static /app/docs/docs/index.html >/dev/null
+    && ls /app/web/server.js /app/web/.next/static >/dev/null
 
 ENV NODE_ENV=production \
     PYTHONPATH=/app/packages/core:/app/services/api:/app/services/worker:/app/services/mcp \

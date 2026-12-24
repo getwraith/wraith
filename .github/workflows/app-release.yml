@@ -73,11 +73,6 @@ jobs:
             file: services/mcp/Dockerfile
             context: .
             build-args: ""
-          - name: docs
-            image_name: wraith-docs
-            file: services/docs/Dockerfile
-            context: .
-            build-args: ""
           - name: web
             image_name: wraith-web
             file: services/web/Dockerfile
@@ -161,7 +156,7 @@ jobs:
           body: |
             Wraith app release **v${{ env.APP_VERSION }}**.
 
-            One-click all-in-one image (includes web, API, MCP, scheduler, PostgreSQL, Tor, docs and Caddy):
+            One-click all-in-one image (includes web, API, MCP, scheduler, PostgreSQL, Tor and Caddy):
             ```bash
             docker run -d --name wraith -p 8080:8080 -v wraith-data:/data \
               ghcr.io/${{ github.repository_owner }}/wraith:app-v${{ env.APP_VERSION }}
@@ -172,7 +167,6 @@ jobs:
             - `ghcr.io/${{ github.repository_owner }}/wraith-api:app-v${{ env.APP_VERSION }}` (also `:${{ env.APP_VERSION }}` and `:latest`)
             - `ghcr.io/${{ github.repository_owner }}/wraith-mcp:${{ github.ref_name }}`
             - `ghcr.io/${{ github.repository_owner }}/wraith-web:${{ github.ref_name }}`
-            - `ghcr.io/${{ github.repository_owner }}/wraith-docs:${{ github.ref_name }}`
             - `ghcr.io/${{ github.repository_owner }}/wraith-orchestrator:${{ github.ref_name }}`
             - `ghcr.io/${{ github.repository_owner }}/wraith-postgres:${{ github.ref_name }}`
             - `ghcr.io/${{ github.repository_owner }}/wraith-tor:${{ github.ref_name }}`

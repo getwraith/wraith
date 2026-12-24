@@ -14,12 +14,10 @@ htmlcov/
 build/
 dist/
 
-# Node / Next.js / Docusaurus
+# Node / Next.js
 **/node_modules/
 services/web/.next/
 services/web/out/
-services/docs/site/build/
-services/docs/site/.docusaurus/
 out/
 
 # Environment & local secrets

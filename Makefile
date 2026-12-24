@@ -1,6 +1,6 @@
-.PHONY: test test-backend test-orchestrator test-web test-cli test-docs smoke matrix up down reset mcp
+.PHONY: test test-backend test-orchestrator test-web test-cli smoke matrix up down reset mcp
 
-test: test-backend test-orchestrator test-web test-cli test-docs
+test: test-backend test-orchestrator test-web test-cli
 
 test-backend:
 	.venv/bin/python -m pytest -q
@@ -13,9 +13,6 @@ test-web:
 
 test-cli:
 	node --test services/cli/test/*.test.mjs
-
-test-docs:
-	cd services/docs/site && npm run build
 
 smoke:
 	.venv/bin/python scripts/smoke_new_stack.py

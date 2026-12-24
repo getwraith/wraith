@@ -115,20 +115,6 @@ services:
       retries: 10
     networks:
     - wraith
-  docs:
-    image: ghcr.io/getwraith/wraith-docs:${WRAITH_VERSION:-latest}
-    restart: unless-stopped
-    ports:
-    - ${WRAITH_BIND_ADDRESS:-127.0.0.1}:${WRAITH_DOCS_PORT:-3001}:80
-    healthcheck:
-      test:
-      - CMD-SHELL
-      - wget -q -O /dev/null http://127.0.0.1/ || exit 1
-      interval: 15s
-      timeout: 5s
-      retries: 10
-    networks:
-    - wraith
   orchestrator:
     image: ghcr.io/getwraith/wraith-orchestrator:${WRAITH_VERSION:-latest}
     restart: unless-stopped
@@ -190,8 +176,6 @@ services:
       mcp:
         condition: service_healthy
       web:
-        condition: service_healthy
-      docs:
         condition: service_healthy
     environment:
       WRAITH_DOMAIN: ${WRAITH_DOMAIN:-localhost}
