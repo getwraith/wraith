@@ -307,8 +307,7 @@ Read [`CONTRIBUTING.md`](CONTRIBUTING.md), [`AGENTS.md`](AGENTS.md) and
 [`services/docs/content/coding-practices.md`](services/docs/content/coding-practices.md).
 Key rules: all target access goes through `anonymity.egress`; MCP tool results
 pass through raw scraped data (page text/HTML, item titles/content, field values
-and samples) to the connected agent; UI/MCP copy avoids internal architecture
-terms; no secrets or generated brand previews in git.
+and samples) to the connected agent.
 
 Project layout (per-service monorepo):
 
