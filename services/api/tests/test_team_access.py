@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from wraith_core.auth import AdminConfig, hash_password
-from wraith_core.models import ProxyEndpoint, User
+from wraith_core.models import Job, ProxyEndpoint, Source, User
 from wraith_core.oidc import (
     OIDCConfig,
     OIDCError,
@@ -228,3 +228,149 @@ def test_proxy_test_reports_sanitized_error(app_and_client, monkeypatch):
     assert "secret-pass" not in proxy["last_error"]
     assert "***" in proxy["last_error"]
     assert "proxy.example.com:3128" in proxy["last_error"]
+
+
+def test_proxy_metadata_health_and_test_enrichment(app_and_client, monkeypatch):
+    app, client = app_and_client
+    csrf = login(client)
+    created = client.post(
+        "/api/v1/proxies",
+        json={
+            "name": "EU residential",
+            "protocol": "socks5",
+            "host": "proxy.example.com",
+            "port": 1080,
+            "provider": "Vetted Provider",
+            "tags": ["EU", "residential", "eu"],
+            "country": "de",
+            "asn": "AS3320 Deutsche Telekom",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert created.status_code == 201, created.text
+    proxy = created.json()["proxy"]
+    assert proxy["provider"] == "Vetted Provider"
+    assert proxy["tags"] == ["eu", "residential"]
+    assert proxy["country"] == "DE"
+    assert proxy["health_score"] > 0
+    assert proxy["success_count"] == 0 and proxy["success_rate"] is None
+
+    class ProbeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"country": "DE", "org": "AS3320 Deutsche Telekom"}
+
+    import wraith_api.routers.proxies as proxy_routes
+
+    monkeypatch.setattr(proxy_routes, "_probe_proxy", lambda url: ProbeResponse())
+    tested = client.post(f"/api/v1/proxies/{proxy['id']}/test")
+    assert tested.status_code == 200, tested.text
+    tested_proxy = tested.json()["proxy"]
+    assert tested_proxy["last_status"] == "ok"
+    assert tested_proxy["success_count"] == 1
+    assert tested_proxy["success_rate"] == 1.0
+    assert tested_proxy["country"] == "DE"
+    assert tested_proxy["asn"].startswith("AS3320")
+
+    def fail(url):
+        raise RuntimeError("connection failed")
+
+    monkeypatch.setattr(proxy_routes, "_probe_proxy", fail)
+    failed = client.post(f"/api/v1/proxies/{proxy['id']}/test").json()["proxy"]
+    assert failed["last_status"] == "error"
+    assert failed["failure_count"] == 1
+    assert failed["consecutive_failures"] == 1
+    assert failed["cooldown_active"] is True
+    assert failed["cooldown_until"]
+    assert failed["health_score"] <= 10
+    assert failed["success_rate"] == 0.5
+
+    listing = client.get("/api/v1/proxies").json()
+    assert listing["summary"]["total"] == 1
+    assert listing["summary"]["cooling_down"] == 1
+
+    bad_country = client.post(
+        "/api/v1/proxies",
+        json={"name": "Bad country", "host": "proxy.example.com", "port": 8080, "country": "Germany"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert bad_country.status_code == 400
+
+
+def test_source_proxy_selector_and_job_proxy_session(app_and_client):
+    app, client = app_and_client
+    csrf = login(client)
+    recipe = json.dumps(
+        {
+            "steps": [{"action": "goto", "url": "/"}],
+            "extract": {"item": "article", "fields": {"title": "h2"}},
+        }
+    )
+    created = client.post(
+        "/api/v1/sources",
+        json={
+            "name": "Residential source",
+            "base_url": "https://example.com",
+            "recipe": recipe,
+            "egress_mode": "proxies",
+            "proxy_selector": "eu, residential",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert created.status_code == 201, created.text
+    source = created.json()["source"]
+    assert source["proxy_selector"] == "eu, residential"
+    patched = client.patch(
+        f"/api/v1/sources/{source['id']}",
+        json={"proxy_selector": "us"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["source"]["proxy_selector"] == "us"
+
+    job = client.post(
+        "/api/v1/jobs",
+        json={
+            "name": "Sticky job",
+            "source_ids": [source["id"]],
+            "workflow": "version: 1\nsteps: []\n",
+            "proxy_session": "sticky",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert job.status_code == 201, job.text
+    job_body = job.json()["job"]
+    assert job_body["proxy_session"] == "sticky"
+    bad = client.post(
+        "/api/v1/jobs",
+        json={
+            "name": "Bad session job",
+            "source_ids": [source["id"]],
+            "workflow": "version: 1\nsteps: []\n",
+            "proxy_session": "sometimes",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert bad.status_code == 400
+    updated = client.patch(
+        f"/api/v1/jobs/{job_body['id']}",
+        json={"proxy_session": "rotate"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["job"]["proxy_session"] == "rotate"
+
+    invalid_run = client.post(
+        f"/api/v1/jobs/{job_body['id']}/run",
+        json={"proxy_session": "sometimes"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert invalid_run.status_code == 400
+    queued = client.post(
+        f"/api/v1/jobs/{job_body['id']}/run",
+        json={"proxy_session": "sticky"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert queued.status_code == 202, queued.text
+    assert queued.json()["proxy_session"] == "sticky"

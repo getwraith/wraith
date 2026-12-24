@@ -31,6 +31,19 @@ from .useragents import random_headers, scrub_headers
 logger = logging.getLogger(__name__)
 
 RETRY_STATUSES = (403, 408, 425, 429, 500, 502, 503, 504)
+BLOCK_STATUSES = (401, 403, 429, 503)
+_CHALLENGE_MARKERS = (
+    "just a moment...",
+    "attention required! | cloudflare",
+    "enable javascript and cookies to continue",
+    "cf-chl-",
+    "captcha-delivery.com",
+    "px-captcha",
+    "_incapsula_resource",
+    "request unsuccessful. incapsula",
+    "datadome",
+    "perimeterx",
+)
 
 
 class EgressError(RuntimeError):
@@ -52,6 +65,31 @@ class Route:
     kind: str  # "tor" | "proxy" | "direct"
     proxies: Optional[Dict[str, str]]
     label: str
+
+
+def _looks_like_challenge(status: int, text: str = "", headers=None) -> bool:
+    headers = headers or {}
+    mitigated = headers.get("cf-mitigated") if hasattr(headers, "get") else None
+    if mitigated and "challenge" in str(mitigated).lower():
+        return True
+    try:
+        header_values = " ".join(str(v) for v in headers.values()).lower()
+    except Exception:
+        header_values = ""
+    if status in BLOCK_STATUSES and "cloudflare" in header_values:
+        return True
+    if status not in (200, 403, 429, 503):
+        return False
+    body = (text or "")[:30000].lower()
+    return any(marker in body for marker in _CHALLENGE_MARKERS)
+
+
+def _is_challenge_response(response: requests.Response) -> bool:
+    return _looks_like_challenge(
+        getattr(response, "status_code", 0),
+        getattr(response, "text", "") or "",
+        getattr(response, "headers", {}) or {},
+    )
 
 
 class EgressClient:
@@ -82,6 +120,11 @@ class EgressClient:
             "failures": 0,
             "by_route": {"tor": 0, "proxy": 0, "direct": 0},
             "tor_renews": 0,
+            "blocked": 0,
+            "challenges": 0,
+            "blocked_by_route": {"tor": 0, "proxy": 0, "direct": 0},
+            "challenges_by_route": {"tor": 0, "proxy": 0, "direct": 0},
+            "status_counts": {},
         }
 
     # -- route selection ------------------------------------------------
@@ -99,8 +142,8 @@ class EgressClient:
                 or self.tor.seconds_since_renew >= self.config.tor.rotate_interval
             )
         if should_renew:
-            # NEWNYM is rate limited by Tor; never more than once every 5s.
-            if self.tor.seconds_since_renew >= 5.0:
+            # NEWNYM is rate limited by Tor; respect the configured minimum.
+            if self.tor.seconds_since_renew >= self.config.tor.min_renew_interval:
                 if self.tor.renew_circuit():
                     with self._lock:
                         self._stats["tor_renews"] += 1
@@ -127,7 +170,7 @@ class EgressClient:
                     return None
                 self._current_proxy = proxy
                 self._proxy_uses = 1
-        return Route("proxy", proxy.as_proxies(), f"proxy:{proxy.url}")
+        return Route("proxy", proxy.as_proxies(), f"proxy:{proxy.label}")
 
     def select_route(self) -> Route:
         """Pick a route according to the configured mode."""
@@ -329,6 +372,16 @@ class EgressClient:
                 with self._lock:
                     self._stats["requests"] += 1
                     self._stats["by_route"][route.kind] += 1
+                    status_key = str(response.status_code)
+                    self._stats["status_counts"][status_key] = (
+                        self._stats["status_counts"].get(status_key, 0) + 1
+                    )
+                    if response.status_code in BLOCK_STATUSES:
+                        self._stats["blocked"] += 1
+                        self._stats["blocked_by_route"][route.kind] += 1
+                    if _is_challenge_response(response):
+                        self._stats["challenges"] += 1
+                        self._stats["challenges_by_route"][route.kind] += 1
                     self._last_route = route.label
 
                 if response.status_code in RETRY_STATUSES and attempt < attempts:
@@ -377,7 +430,7 @@ class EgressClient:
             self._tor_failures += 1
             # A dead/blocked exit needs a new circuit; one site blocking a Tor
             # exit is not evidence that Tor itself is broken.
-            if self.tor.seconds_since_renew >= 5.0:
+            if self.tor.seconds_since_renew >= self.config.tor.min_renew_interval:
                 self.tor.renew_circuit()
                 with self._lock:
                     self._stats["tor_renews"] += 1
@@ -462,12 +515,55 @@ class EgressClient:
             logger.error("Exit IP check failed: %s", exc)
             return None
 
+    def record_external_response(
+        self,
+        route_kind: str,
+        status_code: int,
+        text: str = "",
+        headers=None,
+    ) -> None:
+        """Record a response fetched outside EgressClient.request (browser engine)."""
+        kind = route_kind if route_kind in ("tor", "proxy", "direct") else "direct"
+        with self._lock:
+            self._stats["requests"] += 1
+            self._stats["by_route"][kind] += 1
+            status_key = str(status_code)
+            self._stats["status_counts"][status_key] = (
+                self._stats["status_counts"].get(status_key, 0) + 1
+            )
+            if status_code in BLOCK_STATUSES:
+                self._stats["blocked"] += 1
+                self._stats["blocked_by_route"][kind] += 1
+            if _looks_like_challenge(status_code, text or "", headers or {}):
+                self._stats["challenges"] += 1
+                self._stats["challenges_by_route"][kind] += 1
+
+    def metrics(self) -> dict:
+        stats = self._stats
+        requests = int(stats.get("requests") or 0)
+        blocked = int(stats.get("blocked") or 0)
+        challenges = int(stats.get("challenges") or 0)
+        return {
+            "requests": requests,
+            "failures": int(stats.get("failures") or 0),
+            "blocked": blocked,
+            "challenges": challenges,
+            "block_rate": round(blocked / requests, 3) if requests else 0.0,
+            "challenge_rate": round(challenges / requests, 3) if requests else 0.0,
+            "tor_renews": int(stats.get("tor_renews") or 0),
+            "by_route": dict(stats.get("by_route") or {}),
+            "blocked_by_route": dict(stats.get("blocked_by_route") or {}),
+            "challenges_by_route": dict(stats.get("challenges_by_route") or {}),
+            "status_counts": dict(stats.get("status_counts") or {}),
+        }
+
     def status(self) -> dict:
         return {
             "mode": self.config.mode,
             "tor": self.tor.status(),
             "proxies": self.pool.stats(),
             "stats": dict(self._stats),
+            "metrics": self.metrics(),
             "delays": [self.config.min_delay, self.config.max_delay],
             "verify_tls": self.config.verify_tls,
         }

@@ -1,10 +1,9 @@
-"""Rotating free-proxy pool.
+"""Rotating proxy pool for operator-supplied proxy lists.
 
-Public proxy lists are fetched, validated concurrently, persisted in SQLite and
-rotated with failure tracking.  Free proxies are unreliable, so the pool is a
-fallback layer behind Tor rather than the primary anonymity mechanism: a proxy
-hides the origin from the target, but the proxy operator can still see the
-origin address.
+Lists are fetched, validated concurrently, persisted in SQLite and rotated with
+health scoring and cooldowns. Wraith ships no proxy lists and never bundles free
+proxies: a proxy hides the origin from the target, but the proxy operator can
+still see the origin address and traffic metadata.
 """
 
 import logging
@@ -15,8 +14,9 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+from urllib.parse import urlsplit
 
 from .config import ProxyPoolConfig
 
@@ -34,6 +34,62 @@ _DEFAULT_SCHEME_BY_URL = (
 )
 
 
+def normalize_tags(tags: Iterable[str] | str | None) -> List[str]:
+    """Normalize comma-separated or iterable tags into lowercase unique labels."""
+    if tags is None:
+        return []
+    raw = tags.split(",") if isinstance(tags, str) else list(tags)
+    result: List[str] = []
+    for item in raw:
+        value = " ".join(str(item).strip().lower().split())
+        if value and value not in result:
+            result.append(value[:24])
+    return result[:8]
+
+
+def tags_from_storage(value: Optional[str]) -> List[str]:
+    return normalize_tags(value or "")
+
+
+def tags_to_storage(tags: Iterable[str] | str | None) -> str:
+    return ",".join(normalize_tags(tags))
+
+
+def redact_proxy_url(url: str) -> str:
+    """Return scheme://host:port without credentials or path/query details."""
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = f":{parsed.port}" if parsed.port else ""
+        return f"{parsed.scheme or 'http'}://{host}{port}"
+    except Exception:
+        return "proxy"
+
+
+def compute_health_score(
+    successes: int = 0,
+    failures: int = 0,
+    latency_ms: Optional[float] = None,
+    cooldown_until: float = 0.0,
+    now: Optional[float] = None,
+) -> int:
+    """Return a 0..100 health score from reliability, latency and cooldown."""
+    successes = max(0, int(successes or 0))
+    failures = max(0, int(failures or 0))
+    reliability = (successes + 1.0) / (successes + failures + 2.0)
+    if latency_ms and latency_ms > 0:
+        speed = 1.0 / (1.0 + float(latency_ms) / 1500.0)
+    else:
+        speed = 0.5
+    score = int(round(100.0 * (0.8 * reliability + 0.2 * speed)))
+    current = time.time() if now is None else now
+    if cooldown_until and cooldown_until > current:
+        score = min(score, 10)
+    return max(0, min(100, score))
+
+
 @dataclass
 class Proxy:
     url: str
@@ -43,16 +99,38 @@ class Proxy:
     successes: int = 0
     last_checked: float = 0.0
     cooldown_until: float = 0.0
+    consecutive_failures: int = 0
+    provider: str = ""
+    tags: List[str] = field(default_factory=list)
+    country: str = ""
+    asn: str = ""
+    name: str = ""
+    row_id: Optional[int] = None
 
     @property
     def available(self) -> bool:
         return self.cooldown_until <= time.time()
 
+    @property
+    def label(self) -> str:
+        if self.name:
+            return self.name
+        return redact_proxy_url(self.url)
+
+    @property
+    def health_score(self) -> int:
+        return compute_health_score(
+            self.successes,
+            self.failures,
+            latency_ms=(self.latency * 1000.0) if self.latency else None,
+            cooldown_until=self.cooldown_until,
+        )
+
     def as_proxies(self) -> Dict[str, str]:
         return {"http": self.url, "https": self.url}
 
     def __str__(self) -> str:
-        return self.url
+        return self.label
 
 
 def _scheme_for_source(url: str) -> str:
@@ -355,11 +433,10 @@ class ProxyPool:
                 self.ensure_ready()
                 return None
 
-        # Weighted random: fast proxies and proxies with successes are likelier.
+        # Weighted random: healthier and faster proxies are likelier.
         def weight(proxy: Proxy) -> float:
-            speed = 1.0 / max(proxy.latency, 0.05)
-            reliability = (proxy.successes + 1) / (proxy.failures + 1)
-            return speed * reliability
+            score = proxy.health_score / 100.0
+            return max(0.02, score * score)
 
         total = sum(weight(p) for p in candidates)
         # Rotation randomness only; proxies are not security tokens.

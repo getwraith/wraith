@@ -36,7 +36,8 @@ def register_source_routes(app: FastAPI) -> None:
         actor=Depends(require_permission("sources:write", csrf=True)),
     ):
         validate_recipe(payload.recipe)
-        validate_source_fields(payload.name, payload.base_url, payload.engine, payload.interval_minutes, payload.egress_mode)
+        selector = (payload.proxy_selector or "").strip()
+        validate_source_fields(payload.name, payload.base_url, payload.engine, payload.interval_minutes, payload.egress_mode, selector)
         if session.scalar(select(Source).where(Source.name == payload.name)):
             raise HTTPException(status_code=409, detail="A source with that name already exists.")
         source = Source(
@@ -45,6 +46,7 @@ def register_source_routes(app: FastAPI) -> None:
             base_url=payload.base_url.strip(),
             engine=payload.engine,
             egress_mode=payload.egress_mode,
+            proxy_selector=selector,
             enabled=payload.enabled,
             interval_minutes=int(payload.interval_minutes),
             recipe_yaml=payload.recipe,
@@ -63,7 +65,7 @@ def register_source_routes(app: FastAPI) -> None:
                 author=actor["user"],
             )
         )
-        record_audit(session, actor, "source.create", "source", source.id, {"name": source.name, "egress_mode": source.egress_mode})
+        record_audit(session, actor, "source.create", "source", source.id, {"name": source.name, "egress_mode": source.egress_mode, "proxy_selector": source.proxy_selector})
         session.commit()
         session.refresh(source)
         return {"source": source_out(source)}
@@ -121,9 +123,15 @@ def register_source_routes(app: FastAPI) -> None:
         base_url = payload.base_url if payload.base_url is not None else source.base_url
         engine = payload.engine if payload.engine is not None else source.engine
         egress_mode = payload.egress_mode if payload.egress_mode is not None else getattr(source, "egress_mode", "tor")
+        proxy_selector = (
+            payload.proxy_selector
+            if payload.proxy_selector is not None
+            else getattr(source, "proxy_selector", "")
+        )
+        proxy_selector = str(proxy_selector or "").strip()
         interval = payload.interval_minutes if payload.interval_minutes is not None else source.interval_minutes
         recipe = payload.recipe if payload.recipe is not None else source.recipe_yaml
-        validate_source_fields(name, base_url, engine, interval, egress_mode)
+        validate_source_fields(name, base_url, engine, interval, egress_mode, proxy_selector)
         if payload.recipe is not None:
             validate_recipe(recipe)
         clash = session.scalar(select(Source).where(Source.name == name, Source.id != source_id))
@@ -134,6 +142,7 @@ def register_source_routes(app: FastAPI) -> None:
         source.base_url = base_url.strip()
         source.engine = engine
         source.egress_mode = egress_mode
+        source.proxy_selector = proxy_selector
         source.interval_minutes = int(interval)
         source.enabled = payload.enabled if payload.enabled is not None else source.enabled
         source.recipe_yaml = recipe
@@ -153,7 +162,7 @@ def register_source_routes(app: FastAPI) -> None:
                     author=actor["user"],
                 )
             )
-        record_audit(session, actor, "source.update", "source", source.id, {"name": source.name, "egress_mode": source.egress_mode})
+        record_audit(session, actor, "source.update", "source", source.id, {"name": source.name, "egress_mode": source.egress_mode, "proxy_selector": source.proxy_selector})
         session.commit()
         session.refresh(source)
         return {"source": source_out(source)}
@@ -232,11 +241,18 @@ def register_source_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=404, detail="Source not found.")
         mode = getattr(source, "egress_mode", None) or "tor"
         try:
-            client = resolve_egress_mode(session, mode)
+            scope = f"source:{source.id}" if mode == "tor" else None
+            client = resolve_egress_mode(
+                session,
+                mode,
+                proxy_selector=getattr(source, "proxy_selector", "") or "",
+                isolation_scope=scope,
+            )
             route = client.select_route()
             return {
                 "ok": True,
                 "egress_mode": mode,
+                "proxy_selector": getattr(source, "proxy_selector", "") or "",
                 "route_kind": route.kind,
                 "route": route.label if route.kind != "proxy" else "proxy",
             }

@@ -17,6 +17,7 @@ export default function SourceDetail() {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [recipe, setRecipe] = useState("");
   const [egressMode, setEgressMode] = useState("tor");
+  const [proxySelector, setProxySelector] = useState("");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [routeCheck, setRouteCheck] = useState<any>(null);
@@ -28,6 +29,7 @@ export default function SourceDetail() {
         setDetail(d);
         setRecipe(d.source.recipe);
         setEgressMode(d.source.egress_mode || "tor");
+        setProxySelector(d.source.proxy_selector || "");
       })
       .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
@@ -55,7 +57,7 @@ export default function SourceDetail() {
           <div className="row" style={{ marginTop: ".6rem" }}>
             <span className="meta-text">{formatInterval(detail.source.interval_minutes)}</span>
             <span className={`badge ${detail.source.enabled ? "green" : ""}`}>{detail.source.enabled ? "enabled" : "paused"}</span>
-            <span className="meta-text">egress: {(detail.source.egress_mode || "tor") === "direct" ? "direct (no anonymity)" : detail.source.egress_mode || "tor"}</span>
+            <span className="meta-text">egress: {(detail.source.egress_mode || "tor") === "direct" ? "direct (no anonymity)" : detail.source.egress_mode || "tor"}{detail.source.egress_mode === "proxies" && detail.source.proxy_selector ? ` (${detail.source.proxy_selector})` : ""}</span>
           </div>
           <div className="docs-links"><a href={docsHref("extracting-fields")} target="_blank" rel="noreferrer">Recipe &amp; fields</a><a href={docsHref("team-and-access")} target="_blank" rel="noreferrer">Egress &amp; proxies</a></div>
         </div>
@@ -103,7 +105,7 @@ export default function SourceDetail() {
                 onClick={async () => {
                   setBusy(true); setError("");
                   try {
-                    await api(`/api/v1/sources/${id}`, { method: "PATCH", body: JSON.stringify({ recipe, egress_mode: egressMode }) });
+                    await api(`/api/v1/sources/${id}`, { method: "PATCH", body: JSON.stringify({ recipe, egress_mode: egressMode, proxy_selector: egressMode === "proxies" ? proxySelector : "" }) });
                     setStatus("Recipe saved as a new revision.");
                     await load();
                   } catch (e) {
@@ -117,6 +119,7 @@ export default function SourceDetail() {
                 Save recipe
               </button>
             </div>
+            {egressMode === "proxies" && <div style={{ marginTop: ".6rem" }}><label style={{ display: "grid", gap: ".25rem", fontSize: ".72rem", color: "var(--brand-mist)" }}>Proxy selector (optional)<input value={proxySelector} onChange={(e) => setProxySelector(e.target.value)} placeholder="provider, tag, country, ASN or proxy name — blank uses all" /></label></div>}
             {egressMode === "direct" && <div className="egress-warning">Direct mode bypasses anonymous egress; target sites see this server&apos;s address.</div>}
           </section>
           <section className="panel">

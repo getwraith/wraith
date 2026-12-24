@@ -25,8 +25,15 @@ def register_internal_routes(app: FastAPI, factory) -> None:
         key = (payload or {}).get("idempotency_key") if isinstance(payload, dict) else None
         value = (payload or {}).get("reprocess_existing", False) if isinstance(payload, dict) else False
         reprocess = value.strip().lower() in ("1", "true", "yes", "on") if isinstance(value, str) else bool(value)
+        proxy_session = (payload or {}).get("proxy_session") if isinstance(payload, dict) else None
         with factory() as session:
-            run = execute_job(session, job_id, idempotency_key=key, reprocess_existing=reprocess)
+            run = execute_job(
+                session,
+                job_id,
+                idempotency_key=key,
+                reprocess_existing=reprocess,
+                proxy_session=proxy_session,
+            )
             return {"ok": run.status != "error", "run": run_out(run, session)}
 
     @app.post("/internal/runs/sources/{source_id}")

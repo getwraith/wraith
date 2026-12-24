@@ -2,7 +2,7 @@
 # rotation.  Control auth is a password when TOR_CONTROL_PASSWORD is set;
 # otherwise the port is unauthenticated and must only be reachable on a
 # private Docker network (the compose file does that).
-SocksPort 0.0.0.0:9050
+SocksPort 0.0.0.0:9050 IsolateSOCKSAuth
 ControlPort 0.0.0.0:9051
 
 DataDirectory /var/lib/tor

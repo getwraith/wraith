@@ -178,8 +178,8 @@ def validate_recipe(recipe: str) -> str:
 
 
 @_safe_tool
-def create_source(name: str, base_url: str, recipe: str, engine: str = "http", egress_mode: Optional[str] = None, interval_minutes: int = 0, enabled: bool = True) -> str:
-    """Create a source after validating its recipe. Before calling, ask the operator which access mode to use for this source (tor, proxies or direct) unless their request already specified it; pass egress_mode explicitly."""
+def create_source(name: str, base_url: str, recipe: str, engine: str = "http", egress_mode: Optional[str] = None, proxy_selector: str = "", interval_minutes: int = 0, enabled: bool = True) -> str:
+    """Create a source after validating its recipe. Before calling, ask the operator which access mode to use for this source (tor, proxies or direct) unless their request already specified it; pass egress_mode explicitly. For proxies, proxy_selector optionally filters by provider, tag, country, ASN or proxy name."""
     if not egress_mode or not str(egress_mode).strip():
         return _json({
             "ok": False,
@@ -191,16 +191,17 @@ def create_source(name: str, base_url: str, recipe: str, engine: str = "http", e
         return _json({"ok": False, "error": "egress_mode must be tor, proxies or direct.", "error_type": "validation_error"})
     return _json(_api().post("/api/v1/sources", {
         "name": name, "base_url": base_url, "recipe": recipe,
-        "engine": engine, "egress_mode": mode, "interval_minutes": interval_minutes, "enabled": enabled,
+        "engine": engine, "egress_mode": mode, "proxy_selector": proxy_selector,
+        "interval_minutes": interval_minutes, "enabled": enabled,
     }))
 
 
 @_safe_tool
-def update_source(source_id: int, name: Optional[str] = None, base_url: Optional[str] = None, recipe: Optional[str] = None, engine: Optional[str] = None, egress_mode: Optional[str] = None, interval_minutes: Optional[int] = None, enabled: Optional[bool] = None) -> str:
+def update_source(source_id: int, name: Optional[str] = None, base_url: Optional[str] = None, recipe: Optional[str] = None, engine: Optional[str] = None, egress_mode: Optional[str] = None, proxy_selector: Optional[str] = None, interval_minutes: Optional[int] = None, enabled: Optional[bool] = None) -> str:
     """Update a source; omitted fields keep their values. A changed recipe creates a revision."""
     payload = {key: value for key, value in {
         "name": name, "base_url": base_url, "recipe": recipe, "engine": engine, "egress_mode": egress_mode,
-        "interval_minutes": interval_minutes, "enabled": enabled,
+        "proxy_selector": proxy_selector, "interval_minutes": interval_minutes, "enabled": enabled,
     }.items() if value is not None}
     return _json(_api().patch(f"/api/v1/sources/{source_id}", payload))
 
@@ -239,21 +240,26 @@ def get_job(job_id: int) -> str:
 
 
 @_safe_tool
-def create_job(name: str, source_ids: List[int], workflow: str, description: str = "", channel_ids: Optional[List[int]] = None, dispatch_mode: str = "inherit", interval_minutes: int = 0, enabled: bool = True) -> str:
-    """Create a job from sources and a validated workflow."""
+def create_job(name: str, source_ids: List[int], workflow: str, description: str = "", channel_ids: Optional[List[int]] = None, dispatch_mode: str = "inherit", proxy_session: str = "rotate", interval_minutes: int = 0, enabled: bool = True) -> str:
+    """Create a job from sources and a validated workflow. proxy_session is rotate (per request) or sticky (one proxy per job run)."""
+    if proxy_session not in ("rotate", "sticky"):
+        return _json({"ok": False, "error": "proxy_session must be rotate or sticky.", "error_type": "validation_error"})
     return _json(_api().post("/api/v1/jobs", {
         "name": name, "source_ids": source_ids, "workflow": workflow,
         "description": description, "channel_ids": channel_ids or [],
-        "dispatch_mode": dispatch_mode, "interval_minutes": interval_minutes, "enabled": enabled,
+        "dispatch_mode": dispatch_mode, "proxy_session": proxy_session,
+        "interval_minutes": interval_minutes, "enabled": enabled,
     }))
 
 
 @_safe_tool
-def update_job(job_id: int, name: Optional[str] = None, description: Optional[str] = None, source_ids: Optional[List[int]] = None, workflow: Optional[str] = None, channel_ids: Optional[List[int]] = None, dispatch_mode: Optional[str] = None, interval_minutes: Optional[int] = None, enabled: Optional[bool] = None) -> str:
+def update_job(job_id: int, name: Optional[str] = None, description: Optional[str] = None, source_ids: Optional[List[int]] = None, workflow: Optional[str] = None, channel_ids: Optional[List[int]] = None, dispatch_mode: Optional[str] = None, proxy_session: Optional[str] = None, interval_minutes: Optional[int] = None, enabled: Optional[bool] = None) -> str:
     """Update a job; omitted fields keep their values. A changed workflow creates a revision."""
+    if proxy_session is not None and proxy_session not in ("rotate", "sticky"):
+        return _json({"ok": False, "error": "proxy_session must be rotate or sticky.", "error_type": "validation_error"})
     payload = {key: value for key, value in {
         "name": name, "description": description, "source_ids": source_ids, "workflow": workflow,
-        "channel_ids": channel_ids, "dispatch_mode": dispatch_mode,
+        "channel_ids": channel_ids, "dispatch_mode": dispatch_mode, "proxy_session": proxy_session,
         "interval_minutes": interval_minutes, "enabled": enabled,
     }.items() if value is not None}
     return _json(_api().patch(f"/api/v1/jobs/{job_id}", payload))
@@ -277,12 +283,17 @@ def _wait_for_run(api, run_id: int, timeout: int = 120) -> Dict[str, Any]:
 
 
 @_safe_tool
-def run_job(job_id: int, wait: bool = False, timeout: int = 120, reprocess_existing: bool = True) -> str:
-    """Start a manual job run. reprocess_existing=true evaluates all current job items including already-stored ones; false evaluates only newly stored items. With wait=true polls until it finishes (or timeout seconds)."""
+def run_job(job_id: int, wait: bool = False, timeout: int = 120, reprocess_existing: bool = True, proxy_session: Optional[str] = None) -> str:
+    """Start a manual job run. reprocess_existing=true evaluates all current job items including already-stored ones; false evaluates only newly stored items. proxy_session optionally overrides rotate/sticky for this run. With wait=true polls until it finishes (or timeout seconds)."""
+    if proxy_session is not None and proxy_session not in ("rotate", "sticky"):
+        return _json({"ok": False, "error": "proxy_session must be rotate or sticky.", "error_type": "validation_error"})
     api = _api()
     before = api.get("/api/v1/runs?job_id=%d&limit=1" % job_id).get("runs") or []
     previous_id = before[0].get("id") if before else None
-    queued = api.post(f"/api/v1/jobs/{job_id}/run", {"reprocess_existing": bool(reprocess_existing)})
+    run_payload = {"reprocess_existing": bool(reprocess_existing)}
+    if proxy_session:
+        run_payload["proxy_session"] = proxy_session
+    queued = api.post(f"/api/v1/jobs/{job_id}/run", run_payload)
     if not wait:
         return _json(queued)
     deadline = time.monotonic() + max(1, min(int(timeout or 120), 300))

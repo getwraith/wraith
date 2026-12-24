@@ -58,6 +58,10 @@ class TorConfig:
     rotate_interval: float = 120.0
     # Give up waiting for NEWNYM after this many seconds.
     control_timeout: float = 5.0
+    # Use per-source/per-job SOCKS auth tokens so Tor isolates their circuits.
+    stream_isolation: bool = True
+    # Tor rate-limits NEWNYM; never ask for a new circuit faster than this.
+    min_renew_interval: float = 10.5
 
     @classmethod
     def from_dict(
@@ -86,6 +90,12 @@ class TorConfig:
         cfg.control_timeout = float(
             data.get("control_timeout", cfg.control_timeout)
         )
+        cfg.stream_isolation = bool(
+            data.get("stream_isolation", cfg.stream_isolation)
+        )
+        cfg.min_renew_interval = float(
+            data.get("min_renew_interval", cfg.min_renew_interval)
+        )
         return cfg
 
     @classmethod
@@ -102,6 +112,12 @@ class TorConfig:
         cfg.rotate_every = _env_int("TOR_ROTATE_EVERY", cfg.rotate_every)
         cfg.rotate_interval = _env_float(
             "TOR_ROTATE_INTERVAL", cfg.rotate_interval
+        )
+        cfg.stream_isolation = _env_bool(
+            "TOR_STREAM_ISOLATION", cfg.stream_isolation
+        )
+        cfg.min_renew_interval = _env_float(
+            "TOR_MIN_RENEW_INTERVAL", cfg.min_renew_interval
         )
         return cfg
 
@@ -193,7 +209,7 @@ class EgressConfig:
     ``mode``:
         * ``direct``  - no proxy (debug only, leaks the origin IP)
         * ``tor``     - all traffic through Tor, circuits rotated
-        * ``proxies`` - rotating free proxy pool
+        * ``proxies`` - operator-supplied rotating proxy pool
         * ``hybrid``  - Tor and rotating proxies alternate per request
     """
 
