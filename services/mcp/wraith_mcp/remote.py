@@ -21,9 +21,14 @@ import asyncio
 import hmac
 import json
 import logging
+import math
 import os
+import threading
+import time
 import urllib.request
+from collections import defaultdict, deque
 from typing import Any, Dict, Iterable, Optional
+from urllib.parse import urlsplit
 
 from mcp.server.transport_security import TransportSecuritySettings
 
@@ -99,6 +104,94 @@ def _bearer_token(authorization: Optional[str]) -> Optional[str]:
     return value.strip()
 
 
+class _SlidingWindowLimiter:
+    """Small in-process per-identity rate limiter for /mcp requests."""
+
+    def __init__(self, limit: int, window_seconds: float = 60.0):
+        self.limit = max(0, int(limit))
+        self.window = max(1.0, float(window_seconds))
+        self._hits: Dict[str, deque] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> tuple[bool, int]:
+        if self.limit <= 0:
+            return True, 0
+        now = time.monotonic()
+        cutoff = now - self.window
+        with self._lock:
+            hits = self._hits[key]
+            while hits and hits[0] <= cutoff:
+                hits.popleft()
+            if len(hits) >= self.limit:
+                retry_after = max(1, int(math.ceil(self.window - (now - hits[0]))))
+                return False, retry_after
+            hits.append(now)
+            # Bound memory if many identities rotate through the process.
+            if len(self._hits) > 4096:
+                for stale in [name for name, values in self._hits.items() if not values or values[-1] <= cutoff]:
+                    self._hits.pop(stale, None)
+            return True, 0
+
+
+def _url_host_patterns() -> list[str]:
+    """Host header patterns accepted by the Streamable HTTP transport."""
+    urls = [
+        os.getenv("WRAITH_MCP_PUBLIC_URL", "http://localhost:8765/mcp"),
+        os.getenv("WRAITH_PUBLIC_URL", ""),
+    ]
+    domain = os.getenv("WRAITH_DOMAIN", "").strip().lower()
+    if domain and "://" not in domain:
+        urls.append(f"https://{domain}")
+    hosts = set()
+    for raw in urls:
+        parsed = urlsplit(raw.strip())
+        hostname = (parsed.hostname or "").lower()
+        if not hostname:
+            continue
+        host = f"[{hostname}]" if ":" in hostname else hostname
+        hosts.add(host)
+        hosts.add(f"{host}:*")
+        if parsed.port:
+            hosts.add(f"{host}:{parsed.port}")
+    for host in ("localhost", "127.0.0.1", "[::1]"):
+        hosts.add(host)
+        hosts.add(f"{host}:*")
+    return sorted(hosts)
+
+
+def _url_origin_patterns() -> list[str]:
+    """Origin header patterns accepted by the Streamable HTTP transport."""
+    urls = [
+        os.getenv("WRAITH_MCP_PUBLIC_URL", "http://localhost:8765/mcp"),
+        os.getenv("WRAITH_PUBLIC_URL", ""),
+    ]
+    domain = os.getenv("WRAITH_DOMAIN", "").strip().lower()
+    if domain and "://" not in domain:
+        urls.append(f"https://{domain}")
+    origins = set()
+    for raw in urls:
+        parsed = urlsplit(raw.strip())
+        if not parsed.scheme or not parsed.hostname:
+            continue
+        hostname = parsed.hostname.lower()
+        host = f"[{hostname}]" if ":" in hostname else hostname
+        origins.add(f"{parsed.scheme}://{parsed.netloc}")
+        origins.add(f"{parsed.scheme}://{host}:*")
+    for scheme in ("http", "https"):
+        for host in ("localhost", "127.0.0.1", "[::1]"):
+            origins.add(f"{scheme}://{host}")
+            origins.add(f"{scheme}://{host}:*")
+    return sorted(origins)
+
+
+def _transport_security() -> TransportSecuritySettings:
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=_url_host_patterns(),
+        allowed_origins=_url_origin_patterns(),
+    )
+
+
 async def _respond(send, status: int, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None) -> None:
     body = json.dumps(payload).encode("utf-8")
     raw_headers = [
@@ -119,6 +212,7 @@ class RemoteMCPAuthMiddleware:
         self.require_https = require_https
         self.api_url = api_url.rstrip("/")
         self.internal_token = internal_token
+        self.limiter = _SlidingWindowLimiter(int(os.environ.get("WRAITH_MCP_RATE_LIMIT", "120") or "120"), 60.0)
 
     def _verify_personal_token(self, supplied: str) -> Optional[Dict[str, Any]]:
         if not self.api_url or not self.internal_token or not supplied.startswith("wraith_pat_"):
@@ -197,6 +291,16 @@ class RemoteMCPAuthMiddleware:
             )
             return
 
+        limited, retry_after = self.limiter.allow(str(actor.get("user_id") or actor.get("user") or "unknown"))
+        if not limited:
+            await _respond(
+                send,
+                429,
+                {"detail": "Too many MCP requests. Retry after the rate limit window."},
+                {"Retry-After": str(retry_after)},
+            )
+            return
+
         headers = [
             (key, value)
             for key, value in scope.get("headers", [])
@@ -226,8 +330,8 @@ def create_remote_app(require_https: Optional[bool] = None):
         streamable_http_path="/mcp",
         json_response=False,
         stateless_http=False,
-        host="0.0.0.0",
-        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        host=os.getenv("WRAITH_MCP_HOST", "127.0.0.1").strip() or "127.0.0.1",
+        transport_security=_transport_security(),
     )
     return RemoteMCPAuthMiddleware(
         inner,
@@ -241,7 +345,7 @@ def main() -> None:
     import uvicorn
 
     logging.basicConfig(level=logging.INFO)
-    host = os.getenv("WRAITH_MCP_HOST", "0.0.0.0")
+    host = os.getenv("WRAITH_MCP_HOST", "127.0.0.1").strip() or "127.0.0.1"
     port = int(os.getenv("WRAITH_MCP_PORT", "8765"))
     require_https = _env_flag("WRAITH_MCP_REQUIRE_HTTPS", False)
     if require_https:

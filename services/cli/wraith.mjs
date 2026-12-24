@@ -15,6 +15,11 @@ const VERSION = (() => {
 })();
 const DEFAULT_APP_URL = "http://localhost:8080";
 const TOKEN_ENV = "WRAITH_PAT";
+const CLIENT_INFO = { name: "wraith-cli", version: VERSION };
+const MODERN_PROTOCOL = "2026-07-28";
+const LEGACY_PROTOCOL = "2025-06-18";
+const MODERN_ERROR_CODES = new Set([-32020, -32021, -32022]);
+const DEFAULT_MCP_TIMEOUT_MS = 180000;
 
 const CLIENT_ORDER = [
   "opencode",
@@ -606,8 +611,8 @@ function helpText() {
 
 Usage:
   wraith setup [options]
-  wraith status [options]
-  wraith doctor [options]
+  wraith status [options] [--json]
+  wraith doctor [options] [--json]
   wraith uninstall [options]
   wraith sources [--json]
   wraith jobs [--json]
@@ -632,8 +637,9 @@ Common options:
   --app-url <url>      Wraith app URL (default ${DEFAULT_APP_URL})
   --mcp-url <url>      MCP endpoint (default derived from app URL)
   --token <pat>        Personal token (or WRAITH_PAT)
-  --client <id|auto>   For status/doctor: read the saved token from this client's config
-  --config <path>      Override the client config path used by status/doctor --client
+  --client <id|auto>   Read the saved token from this client's config (status, doctor and operational commands)
+  --config <path>      Override the client config path used with --client
+  --json               Machine-readable output for status/doctor and operational commands
 
 Uninstall options:
   --client <id|auto>   Client to remove the Wraith entry from
@@ -641,7 +647,7 @@ Uninstall options:
   --yes                Do not ask for confirmation
   --print              Print the resulting config instead of writing it
 
-Operational commands use your personal token over MCP:
+Operational commands use the MCP endpoint with modern protocol (2026-07-28) and legacy fallback.
   sources              List sources
   jobs                 List jobs
   run <job_id>         Start a job run (add --wait to poll to completion)
@@ -652,6 +658,7 @@ Examples:
   node services/cli/wraith.mjs setup --client auto
   node services/cli/wraith.mjs setup --client claude-desktop --token $WRAITH_PAT
   node services/cli/wraith.mjs status
+  node services/cli/wraith.mjs jobs --client opencode
   WRAITH_PAT=wraith_pat_… node services/cli/wraith.mjs jobs
 `;
 }
@@ -857,26 +864,301 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+function modernMeta() {
+  return {
+    "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL,
+    "io.modelcontextprotocol/clientInfo": CLIENT_INFO,
+    "io.modelcontextprotocol/clientCapabilities": {},
+  };
+}
+
+function encodeMcpHeaderValue(value) {
+  const text = String(value ?? "");
+  const safe = /^[\x21-\x7e](?:[\x20-\x7e\t]*[\x21-\x7e])?$/.test(text);
+  if (safe && !(text.startsWith("=?base64?") && text.endsWith("?="))) return text;
+  return `=?base64?${Buffer.from(text, "utf8").toString("base64")}?=`;
+}
+
+function parseMcpResponse(text, contentType) {
+  if (!text || !text.trim()) return null;
+  if ((contentType || "").includes("text/event-stream")) {
+    let last = null;
+    for (const block of text.split(/\r?\n\r?\n/)) {
+      const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
+      if (!data) continue;
+      try {
+        const message = JSON.parse(data);
+        if (message && (message.result !== undefined || message.error !== undefined)) last = message;
+      } catch { /* ignore keepalive or partial event */ }
+    }
+    if (!last) throw new Error("MCP endpoint returned an unreadable event stream.");
+    return last;
+  }
+  return JSON.parse(text);
+}
+
+async function mcpPost(url, token, body, options = {}) {
+  const timeoutMs = Math.max(1000, Number(options.timeoutMs || DEFAULT_MCP_TIMEOUT_MS));
+  const headers = {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    authorization: `Bearer ${token}`,
+  };
+  if (options.sessionId) headers["mcp-session-id"] = options.sessionId;
+  if (options.protocolVersion) headers["MCP-Protocol-Version"] = options.protocolVersion;
+  if (options.method) headers["Mcp-Method"] = options.method;
+  if (options.toolName) headers["Mcp-Name"] = encodeMcpHeaderValue(options.toolName);
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    const reason = error?.name === "TimeoutError" || error?.name === "AbortError"
+      ? `timed out after ${Math.round(timeoutMs / 1000)}s`
+      : (error?.cause?.code || error?.message || "network error");
+    throw new Error(`Could not reach MCP endpoint ${url} (${reason}). Check --mcp-url and that Wraith is running.`);
+  }
+  const text = await response.text();
+  const contentType = response.headers.get("content-type") || "";
+  let message = null;
+  if (text && text.trim()) {
+    try { message = parseMcpResponse(text, contentType); } catch { message = null; }
+  }
+  return {
+    ok: response.ok,
+    status: response.status,
+    headers: response.headers,
+    message,
+    text,
+    sessionId: response.headers.get("mcp-session-id") || options.sessionId || "",
+  };
+}
+
+function mcpResponseError(response, context) {
+  const rpc = response.message?.error;
+  let detail = rpc?.message || "";
+  if (!detail) {
+    try {
+      const parsed = JSON.parse(response.text || "{}");
+      const raw = parsed.detail ?? parsed.error ?? parsed.message ?? "";
+      detail = typeof raw === "string" ? raw : JSON.stringify(raw);
+    } catch {
+      detail = String(response.text || "").trim().slice(0, 200);
+    }
+  }
+  const retryAfter = response.headers?.get?.("retry-after");
+  let message;
+  if (response.status === 401) {
+    message = "MCP endpoint rejected the personal token (HTTP 401). Check it with `wraith status` or create a token with `wraith setup`.";
+  } else if (response.status === 403) {
+    message = `MCP endpoint refused the request (HTTP 403)${detail ? `: ${detail}` : ""}.`;
+  } else if (response.status === 404) {
+    message = `MCP endpoint not found at ${context} (HTTP 404)${detail ? `: ${detail}` : ""}. Check --mcp-url.`;
+  } else if (response.status === 429) {
+    message = `MCP endpoint rate limit reached (HTTP 429)${retryAfter ? `; retry after ${retryAfter}s` : ""}.`;
+  } else {
+    message = `MCP request failed (HTTP ${response.status})${detail ? `: ${detail}` : ""}.`;
+  }
+  const error = new Error(message);
+  error.status = response.status;
+  if (retryAfter) error.retryAfter = retryAfter;
+  return error;
+}
+
+function modernRpcError(error) {
+  const message = error?.message || "MCP protocol error.";
+  const result = new Error(message);
+  result.rpcCode = error?.code;
+  result.data = error?.data;
+  return result;
+}
+
+function extractToolResult(result, name) {
+  const content = Array.isArray(result?.content) ? result.content : [];
+  const text = content.filter((part) => part.type === "text").map((part) => part.text || "").join("");
+  let data;
+  if (result && result.structuredContent !== undefined && result.structuredContent !== null) {
+    data = result.structuredContent;
+    // Older MCP Python SDK releases wrapped Dict[str, Any] outputs under "result".
+    if (data && typeof data === "object" && !Array.isArray(data)) {
+      const keys = Object.keys(data);
+      if (keys.length === 1 && keys[0] === "result") data = data.result;
+    }
+  } else {
+    data = text;
+    try { data = JSON.parse(text); } catch { /* keep text */ }
+  }
+  if (result?.isError) {
+    const message = typeof data === "object" && data?.error ? data.error : String(data || text || `MCP tool ${name} failed.`);
+    throw new Error(message);
+  }
+  if (data && typeof data === "object" && data.ok === false) {
+    throw new Error(data.error || `MCP tool ${name} failed.`);
+  }
+  return data;
+}
+
+function toolCallTimeoutMs(name, args = {}) {
+  if (name === "run_job" && args.wait) return Math.max(30000, (Number(args.timeout || 120) + 30) * 1000);
+  if (name === "wait_for_run") return Math.max(30000, (Number(args.timeout || 120) + 30) * 1000);
+  return DEFAULT_MCP_TIMEOUT_MS;
+}
+
+async function withLegacySession(mcpUrl, token, timeoutMs, callback) {
+  const initialized = await mcpPost(mcpUrl, token, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: LEGACY_PROTOCOL, capabilities: {}, clientInfo: CLIENT_INFO },
+  }, { timeoutMs });
+  if (!initialized.ok) throw mcpResponseError(initialized, mcpUrl);
+  if (initialized.message?.error) throw modernRpcError(initialized.message.error);
+  const init = initialized.message?.result || {};
+  const protocolVersion = init.protocolVersion || LEGACY_PROTOCOL;
+  const sessionId = initialized.sessionId;
+  if (!sessionId) throw new Error("MCP endpoint did not return an Mcp-Session-Id for the legacy session.");
+  try {
+    const notification = await mcpPost(mcpUrl, token, { jsonrpc: "2.0", method: "notifications/initialized" }, {
+      sessionId,
+      protocolVersion,
+      timeoutMs,
+    });
+    if (!notification.ok) throw mcpResponseError(notification, mcpUrl);
+    return await callback({ sessionId, protocolVersion, init });
+  } finally {
+    try {
+      await fetch(mcpUrl, {
+        method: "DELETE",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "mcp-session-id": sessionId,
+          "MCP-Protocol-Version": protocolVersion,
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch { /* session cleanup is best effort */ }
+  }
+}
+
+async function tryModernToolCall(mcpUrl, token, name, args, timeoutMs) {
+  const response = await mcpPost(mcpUrl, token, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name, arguments: args, _meta: modernMeta() },
+  }, {
+    method: "tools/call",
+    toolName: name,
+    protocolVersion: MODERN_PROTOCOL,
+    timeoutMs,
+  });
+  if (response.ok) {
+    if (!response.message) throw new Error("MCP endpoint returned an empty response.");
+    if (response.message.error) throw modernRpcError(response.message.error);
+    return { done: true, value: extractToolResult(response.message.result || {}, name) };
+  }
+  const rpc = response.message?.error;
+  if (rpc && MODERN_ERROR_CODES.has(rpc.code)) throw modernRpcError(rpc);
+  // A legacy Streamable HTTP server answers modern requests with an ordinary
+  // HTTP error (no recognized modern JSON-RPC error): fall back to initialize.
+  if ([400, 404, 405].includes(response.status)) return { done: false };
+  throw mcpResponseError(response, mcpUrl);
+}
+
+async function callLegacyTool(mcpUrl, token, name, args, timeoutMs) {
+  return withLegacySession(mcpUrl, token, timeoutMs, async ({ sessionId, protocolVersion }) => {
+    const response = await mcpPost(mcpUrl, token, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name, arguments: args },
+    }, { sessionId, protocolVersion, timeoutMs });
+    if (!response.ok) throw mcpResponseError(response, mcpUrl);
+    if (response.message?.error) throw modernRpcError(response.message.error);
+    return extractToolResult(response.message?.result || {}, name);
+  });
+}
+
+export async function callMcpTool(mcpUrl, token, name, args = {}, options = {}) {
+  const timeoutMs = Number(options.timeoutMs || toolCallTimeoutMs(name, args));
+  const modern = await tryModernToolCall(mcpUrl, token, name, args, timeoutMs);
+  if (modern.done) return modern.value;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await callLegacyTool(mcpUrl, token, name, args, timeoutMs);
+    } catch (error) {
+      if (attempt === 0 && error.status === 404) continue; // expired legacy session: start a new one
+      throw error;
+    }
+  }
+}
+
+export async function probeMcp(mcpUrl, token, options = {}) {
+  const timeoutMs = Math.max(2000, Number(options.timeoutMs || 10000));
+  const discover = await mcpPost(mcpUrl, token, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "server/discover",
+    params: { _meta: modernMeta() },
+  }, { method: "server/discover", protocolVersion: MODERN_PROTOCOL, timeoutMs });
+  if (discover.ok) {
+    if (!discover.message) throw new Error("MCP endpoint returned an empty discover response.");
+    if (discover.message.error) throw modernRpcError(discover.message.error);
+    const result = discover.message.result || {};
+    const listed = await mcpPost(mcpUrl, token, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+      params: { _meta: modernMeta() },
+    }, { method: "tools/list", protocolVersion: MODERN_PROTOCOL, timeoutMs });
+    if (!listed.ok) throw mcpResponseError(listed, mcpUrl);
+    if (listed.message?.error) throw modernRpcError(listed.message.error);
+    const tools = listed.message?.result?.tools;
+    return {
+      ok: true,
+      mode: "modern",
+      protocolVersion: MODERN_PROTOCOL,
+      supportedVersions: Array.isArray(result.supportedVersions) ? result.supportedVersions : [],
+      serverInfo: result._meta?.["io.modelcontextprotocol/serverInfo"] || result.serverInfo || {},
+      tools: Array.isArray(tools) ? tools : [],
+      capabilities: result.capabilities || {},
+    };
+  }
+  const rpc = discover.message?.error;
+  if (rpc && MODERN_ERROR_CODES.has(rpc.code)) throw modernRpcError(rpc);
+  if (![400, 404, 405].includes(discover.status)) throw mcpResponseError(discover, mcpUrl);
+  return withLegacySession(mcpUrl, token, timeoutMs, async ({ sessionId, protocolVersion, init }) => {
+    const listed = await mcpPost(mcpUrl, token, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+      params: {},
+    }, { sessionId, protocolVersion, timeoutMs });
+    if (!listed.ok) throw mcpResponseError(listed, mcpUrl);
+    if (listed.message?.error) throw modernRpcError(listed.message.error);
+    const tools = listed.message?.result?.tools;
+    return {
+      ok: true,
+      mode: "legacy",
+      protocolVersion,
+      supportedVersions: [],
+      serverInfo: init.serverInfo || {},
+      tools: Array.isArray(tools) ? tools : [],
+      capabilities: init.capabilities || {},
+    };
+  });
+}
+
 async function checkMcpToken(mcpUrl, token) {
   try {
-    const response = await fetch(mcpUrl, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "wraith-cli", version: VERSION } },
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-    return { ok: response.status === 200, status: response.status };
+    const probe = await probeMcp(mcpUrl, token, { timeoutMs: 8000 });
+    return { ok: true, status: 200, ...probe };
   } catch (error) {
-    return { ok: false, error: error.message };
+    return { ok: false, status: error.status, error: error.message };
   }
 }
 
@@ -898,114 +1180,79 @@ function tokenFromClientConfig(args, env = process.env) {
   }
 }
 
+function resolveToken(args, env, { autoDetect = false } = {}) {
+  let token = args.token || env[TOKEN_ENV] || "";
+  if (token) return token;
+  const clientArg = args.client || env.WRAITH_CLIENT || (autoDetect ? "auto" : "");
+  if (!clientArg) return "";
+  token = tokenFromClientConfig({ client: clientArg, config: args.config }, env);
+  return token || "";
+}
+
 async function status(args) {
   const env = process.env;
   const appUrl = (args["app-url"] || env.WRAITH_URL || DEFAULT_APP_URL).replace(/\/$/, "");
   const mcpUrl = args["mcp-url"] || deriveMcpUrl(appUrl, env);
   const healthUrl = mcpUrl.replace(/\/mcp\/?$/, "/healthz");
+  const report = { ok: true, app: null, mcp: null, token: null, protocol: null };
   const results = [];
   for (const [name, url] of [["app", `${appUrl}/api/v1/health`], ["mcp", healthUrl]]) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
       let body = null;
       try { body = await response.json(); } catch { /* ignore */ }
-      results.push({ name, url, ok: response.ok, status: response.status, details: body });
+      const item = { name, url, ok: response.ok, status: response.status, details: body };
+      results.push(item);
+      report[name] = item;
     } catch (error) {
-      results.push({ name, url, ok: false, error: error.message });
+      const item = { name, url, ok: false, error: error.message };
+      results.push(item);
+      report[name] = item;
     }
   }
-  for (const result of results) {
-    if (result.ok) console.log(`[ok] ${result.name}: ${result.url}${result.details?.auth ? ` (auth: ${result.details.auth})` : ""}`);
-    else console.log(`[fail] ${result.name}: ${result.url} ${result.error || `HTTP ${result.status}`}`);
-  }
-  let token = args.token || env.WRAITH_PAT || "";
-  if (!token && args.client) {
-    token = tokenFromClientConfig(args, env);
-    if (!token) console.log(`[info] token: no stored token found in ${args.client} config`);
-  }
+  const lines = results.map((result) => {
+    if (result.ok) return `[ok] ${result.name}: ${result.url}${result.details?.auth ? ` (auth: ${result.details.auth})` : ""}`;
+    return `[fail] ${result.name}: ${result.url} ${result.error || `HTTP ${result.status}`}`;
+  });
+  let token = resolveToken(args, env, { autoDetect: !args.client });
+  if (!token && args.client) lines.push(`[info] token: no stored token found in ${args.client} config`);
   if (token) {
-    const check = await checkMcpToken(mcpUrl, token);
-    if (check.ok) console.log(`[ok] token: accepted by ${mcpUrl}`);
-    else {
-      console.log(`[fail] token: rejected by ${mcpUrl} ${check.error || `HTTP ${check.status}`}`);
+    try {
+      const probe = await probeMcp(mcpUrl, token, { timeoutMs: 8000 });
+      report.token = { ok: true, status: 200 };
+      report.protocol = {
+        ok: true,
+        mode: probe.mode,
+        protocolVersion: probe.protocolVersion,
+        serverInfo: probe.serverInfo,
+        toolCount: probe.tools.length,
+      };
+      lines.push(`[ok] token: accepted by ${mcpUrl}`);
+      const server = probe.serverInfo?.name ? ` · ${probe.serverInfo.name}${probe.serverInfo.version ? ` ${probe.serverInfo.version}` : ""}` : "";
+      lines.push(`[ok] mcp protocol: ${probe.protocolVersion} (${probe.mode}, ${probe.tools.length} tools${server})`);
+    } catch (error) {
+      report.token = { ok: false, error: error.message, status: error.status };
+      lines.push(`[fail] token: rejected by ${mcpUrl} ${error.message || ""}`.trim());
       process.exitCode = 1;
     }
   } else if (args.doctor) {
-    console.log("[info] token: pass --token, --client or set WRAITH_PAT to validate an MCP token");
+    lines.push("[info] token: pass --token, --client or set WRAITH_PAT to validate an MCP token");
   }
   if (results.some((result) => !result.ok)) process.exitCode = 1;
-}
-
-function parseMcpResponse(text, contentType) {
-  if (!text || !text.trim()) return null;
-  if ((contentType || "").includes("text/event-stream")) {
-    let last = null;
-    for (const block of text.split(/\r?\n\r?\n/)) {
-      const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
-      if (!data) continue;
-      try {
-        const message = JSON.parse(data);
-        if (message && (message.result !== undefined || message.error !== undefined)) last = message;
-      } catch { /* ignore keepalive or partial event */ }
-    }
-    if (!last) throw new Error("MCP endpoint returned an unreadable event stream.");
-    return last;
-  }
-  return JSON.parse(text);
-}
-
-async function mcpPost(url, token, body, sessionId = "") {
-  const headers = {
-    "content-type": "application/json",
-    accept: "application/json, text/event-stream",
-    authorization: `Bearer ${token}`,
-  };
-  if (sessionId) headers["mcp-session-id"] = sessionId;
-  const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(160000) });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`MCP request failed (HTTP ${response.status})${response.status === 401 ? ": token rejected" : ""}.`);
-  return {
-    message: parseMcpResponse(text, response.headers.get("content-type") || ""),
-    sessionId: response.headers.get("mcp-session-id") || sessionId,
-  };
-}
-
-export async function callMcpTool(mcpUrl, token, name, args = {}) {
-  const initialized = await mcpPost(mcpUrl, token, {
-    jsonrpc: "2.0",
-    id: 1,
-    method: "initialize",
-    params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "wraith-cli", version: VERSION } },
-  });
-  if (initialized.message?.error) throw new Error(initialized.message.error.message || "MCP initialization failed.");
-  try {
-    await mcpPost(mcpUrl, token, { jsonrpc: "2.0", method: "notifications/initialized" }, initialized.sessionId);
-  } catch { /* optional for servers that do not require the notification */ }
-  const response = await mcpPost(mcpUrl, token, {
-    jsonrpc: "2.0",
-    id: 2,
-    method: "tools/call",
-    params: { name, arguments: args },
-  }, initialized.sessionId);
-  if (response.message?.error) throw new Error(response.message.error.message || `MCP tool ${name} failed.`);
-  const result = response.message?.result || {};
-  const text = (result.content || []).filter((part) => part.type === "text").map((part) => part.text || "").join("");
-  let data = text;
-  try { data = JSON.parse(text); } catch { /* keep text */ }
-  if (result.isError) {
-    const message = typeof data === "object" && data?.error ? data.error : String(data || `MCP tool ${name} failed.`);
-    throw new Error(message);
-  }
-  if (data && typeof data === "object" && data.ok === false) throw new Error(data.error || `MCP tool ${name} failed.`);
-  return data;
+  report.ok = !results.some((result) => !result.ok) && (!report.token || report.token.ok);
+  if (args.json) printJson(report);
+  else for (const line of lines) console.log(line);
 }
 
 function operationalContext(args) {
   const env = process.env;
   const appUrl = (args["app-url"] || env.WRAITH_URL || DEFAULT_APP_URL).replace(/\/$/, "");
   const mcpUrl = args["mcp-url"] || deriveMcpUrl(appUrl, env);
-  const token = args.token || env[TOKEN_ENV] || "";
-  if (!token) throw new Error(`A personal token is required (use --token or ${TOKEN_ENV}).`);
+  const token = resolveToken(args, env, { autoDetect: !args.client });
+  if (!token) {
+    if (args.client) throw new Error(`No stored personal token found in ${args.client} config (or pass --token / ${TOKEN_ENV}).`);
+    throw new Error(`A personal token is required (use --token, ${TOKEN_ENV}, or --client <id|auto> to read one from a client config).`);
+  }
   return { mcpUrl, token };
 }
 
@@ -1015,7 +1262,7 @@ function printJson(value) {
 
 async function operational(command, args) {
   const { mcpUrl, token } = operationalContext(args);
-  const call = (name, payload) => callMcpTool(mcpUrl, token, name, payload);
+  const call = (name, payload, options = {}) => callMcpTool(mcpUrl, token, name, payload, options);
   if (command === "sources") {
     const data = await call("list_sources", {});
     if (args.json) return printJson(data);
@@ -1040,8 +1287,16 @@ async function operational(command, args) {
   const jobId = Number(args._[1]);
   if (!Number.isInteger(jobId) || jobId <= 0) throw new Error(`${command} needs a numeric job id.`);
   if (command === "run") {
-    const data = await call("run_job", { job_id: jobId, wait: Boolean(args.wait), timeout: Number(args.timeout || 120) });
+    const wait = Boolean(args.wait);
+    const timeout = Number(args.timeout || 120);
+    const data = await call("run_job", { job_id: jobId, wait, timeout }, { timeoutMs: (timeout + 30) * 1000 });
     if (args.json) return printJson(data);
+    if (data?.timed_out) {
+      const suffix = data.run ? ` Run #${data.run.id} is still ${data.run.status}.` : "";
+      process.exitCode = 1;
+      console.error(`Timed out waiting for run.${suffix}`);
+      return;
+    }
     if (data?.run) console.log(`Run #${data.run.id}: ${data.run.status} (${data.run.items_found} found, ${data.run.items_selected} selected)`);
     else console.log("Run queued.");
     return;

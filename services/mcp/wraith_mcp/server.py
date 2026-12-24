@@ -24,6 +24,7 @@ from urllib.parse import quote
 import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp_types import ToolAnnotations
 
 from wraith_core.api_client import WraithAPI
 from wraith_core.errors import public_error
@@ -110,8 +111,37 @@ def _tool_error(message: str, error_type: str) -> NoReturn:
     raise ToolError(_error_payload({"ok": False, "error": message, "error_type": error_type}))
 
 
+_READ_ONLY_TOOLS = frozenset({
+    "wraith_overview", "list_sources", "get_source",
+    "fetch_page", "browser_render", "analyze_page", "probe_recipe", "inspect_dom",
+    "validate_recipe", "validate_workflow", "preview_workflow",
+    "list_jobs", "get_job", "preview_job",
+    "wait_for_run", "list_job_results", "export_job_results",
+    "list_runs", "get_run", "list_items",
+    "list_channels", "list_deliveries", "queue_status",
+})
+_DESTRUCTIVE_TOOLS = frozenset({
+    "delete_source", "delete_job", "delete_channel", "rotate_channel_secret",
+})
+_OPEN_WORLD_TOOLS = frozenset({
+    "fetch_page", "browser_render", "analyze_page", "probe_recipe", "inspect_dom",
+    "refresh_sample", "run_job", "test_channel", "retry_delivery",
+})
+
+
+def _tool_annotations(name: str) -> ToolAnnotations:
+    read_only = name in _READ_ONLY_TOOLS
+    destructive = name in _DESTRUCTIVE_TOOLS
+    return ToolAnnotations(
+        read_only_hint=read_only,
+        destructive_hint=destructive,
+        idempotent_hint=read_only,
+        open_world_hint=name in _OPEN_WORLD_TOOLS,
+    )
+
+
 def _safe_tool(fn):
-    """Register a structured tool that turns failures into MCP isError results."""
+    """Register a structured, annotated tool that turns failures into MCP isError results."""
 
     @functools.wraps(fn)
     def wrapped(*args, **kwargs):
@@ -124,7 +154,7 @@ def _safe_tool(fn):
                 _error_payload({"ok": False, "error": clean_error(exc), "error_type": error_category(exc)})
             ) from exc
 
-    return mcp.tool()(wrapped)
+    return mcp.tool(annotations=_tool_annotations(fn.__name__))(wrapped)
 
 
 def _sanitize_run(run: Any) -> Any:

@@ -39,6 +39,7 @@ Pass environment variables to `docker run` when needed:
 | `WRAITH_MCP_PUBLIC_URL` | `<public-url>/mcp` | Public MCP URL advertised in OAuth metadata |
 | `WRAITH_SETUP_TOKEN` | empty | Optional one-time code required by the first-run wizard on public hosts |
 | `OIDC_*` | disabled | Standard OIDC SSO variables; keep `WRAITH_PUBLIC_URL` set to the public origin |
+| `WRAITH_MCP_RATE_LIMIT` | `120` | Per-account MCP requests per minute; set `0` to disable |
 | `ALLOW_DIRECT_EGRESS` | `1` | Set to `0` to disable direct (no anonymity) per-source egress |
 | `WRAITH_ALLOW_PRIVATE_WEBHOOKS` | `0` | Allow delivery to private/loopback channels in trusted networks |
 
