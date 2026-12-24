@@ -1,7 +1,8 @@
 # Contributing to Wraith
 
 Thanks for your interest in improving Wraith. This guide covers the local
-setup, checks and conventions we expect for pull requests.
+setup, checks and conventions we expect for pull requests. By participating in
+this project you agree to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Development setup
 
