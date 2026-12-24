@@ -10,6 +10,7 @@ extraction. They are registered so scripts and plugins can share them:
 import datetime
 import html
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urljoin
 
@@ -129,7 +130,7 @@ def _date(value: str, context: Dict[str, Any]) -> str:
     return text
 
 
-_NUMBER_RE = re.compile(r"[-+]?\d[\d\s.,']*")
+_NUMBER_RE = re.compile(r"[-+]?\d[\d\s.,']*(?:[eE][-+]?\d+)?")
 
 
 def _numbers(value: str, context: Dict[str, Any]) -> str:
@@ -147,6 +148,11 @@ def _numbers(value: str, context: Dict[str, Any]) -> str:
         sign, raw = raw[0], raw[1:]
     if not raw:
         return ""
+    exponent = ""
+    exp_match = re.search(r"[eE][-+]?\d+$", raw)
+    if exp_match:
+        exponent = exp_match.group(0)
+        raw = raw[: exp_match.start()]
     if "." in raw and "," in raw:
         if raw.rfind(",") > raw.rfind("."):
             raw = raw.replace(".", "").replace(",", ".")
@@ -160,8 +166,14 @@ def _numbers(value: str, context: Dict[str, Any]) -> str:
             raw = raw.replace(",", "")
     elif raw.count(".") > 1:
         raw = raw.replace(".", "")
-    # A leading plus sign adds nothing; keep negatives.
-    return ("" if sign == "+" else sign) + raw
+    normalized = ("" if sign == "+" else sign) + raw + exponent
+    try:
+        number = Decimal(normalized)
+        if number.is_finite():
+            return format(number, "f")
+    except InvalidOperation:
+        pass
+    return normalized
 
 
 for _name, _fn in (

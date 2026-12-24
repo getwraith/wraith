@@ -20,8 +20,9 @@ or `.env` is needed: internal secrets and the database are generated under
    Open [http://localhost:8080](http://localhost:8080) and complete the
    `/setup` wizard to create the workspace, first admin account and optional
    team invitations. Docs are at `/docs/`; MCP is at `http://localhost:8080/mcp`.
-   No browser? The [setup guide](setup.md#headless-setup-http-api) covers the
-   same flow over HTTP. If port 8080 is taken, map another host port and set
+   The image is published for `linux/amd64` and `linux/arm64`. No browser? The
+   [setup guide](setup.md#headless-setup-http-api) covers the same flow over
+   HTTP. If port 8080 is taken, map another host port and set
    `WRAITH_PUBLIC_URL` to that origin.
 
    Or with one-service Compose:
@@ -37,11 +38,14 @@ or `.env` is needed: internal secrets and the database are generated under
    npm install -g @getwraith/cli
    wraith setup --client opencode \
      --app-url http://localhost:8080 --mcp-url http://localhost:8080/mcp
+   wraith status --client opencode --app-url http://localhost:8080
    ```
 
    `wraith setup` signs in, creates a personal MCP token and writes your MCP
-   client config. It defaults to `http://localhost:8080`; for the composable
-   stack pass `--app-url http://localhost:3000 --mcp-url http://localhost:8765/mcp`.
+   client config. `wraith status --client opencode` reads that saved token and
+   checks the app, MCP endpoint and token. The CLI defaults to
+   `http://localhost:8080`; for the composable stack pass
+   `--app-url http://localhost:3000 --mcp-url http://localhost:8765/mcp`.
    OAuth-capable clients can instead connect to the MCP URL and sign in through
    Wraith (local account or SSO). Tokens can be created or revoked under
    **Settings → Your MCP access tokens**.

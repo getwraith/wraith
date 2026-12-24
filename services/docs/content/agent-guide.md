@@ -91,7 +91,7 @@ fields, a previewed workflow and a job whose latest run is `success` (or
 | `list_runs` | optional `job_id`, `source_id`, `limit=20` | run summaries |
 | `get_run` | `run_id` | run details, per-source outcomes, step stats, `egress_metrics` (requests, block/challenge rates, status counts) and workflow-selected items |
 | `list_job_results` | `job_id`, `limit=50` | latest run's selected results with full field values |
-| `export_job_results` | `job_id`, `format="csv"` | latest run's selected results as CSV or JSON text |
+| `export_job_results` | `job_id`, `format="csv"` | latest run's selected results as CSV or JSON text in `content` (`{job_id, run_id, format, content}`) |
 | `list_items` | optional `job_id`, `source_id`, `limit=50` | stored items with titles, content, URLs and field values |
 | `list_channels` | none | delivery channels with masked URLs, signing-secret flag, job count and last delivery/test health |
 | `create_channel` | `name`, `url`, `type="webhook"`, `mode="digest"`, `enabled=true` | creates a validated HTTPS destination; generic webhooks return a one-time `signing_secret` |

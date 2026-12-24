@@ -106,7 +106,8 @@ docker run -d --name wraith -p 8090:8080 -v wraith-data:/data \
 
 - Docs live at http://localhost:8080/docs/
 - The MCP endpoint is `http://localhost:8080/mcp`
-- To pin a version, use `ghcr.io/getwraith/wraith:app-v0.3.0`
+- The all-in-one image is published for `linux/amd64` and `linux/arm64`
+- To pin a version, use `ghcr.io/getwraith/wraith:app-v0.3.2`
 - For an extra layer of protection during first-run setup, start with
   `-e WRAITH_SETUP_TOKEN=…`
 
@@ -123,7 +124,7 @@ docker compose -f compose.quickstart.yaml up -d
 npm install -g @getwraith/cli
 wraith setup --client opencode \
   --app-url http://localhost:8080 --mcp-url http://localhost:8080/mcp
-wraith status --token <personal-token> --app-url http://localhost:8080
+wraith status --client opencode --app-url http://localhost:8080
 ```
 
 `wraith setup` works with `opencode`, `claude-code`, `claude-desktop`, `codex`,

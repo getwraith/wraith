@@ -16,8 +16,10 @@ titles/content, field values and sample previews.
 
 ## Remote MCP (default)
 
-The Compose stack runs a dedicated `mcp` service using the official Python MCP
-SDK over **Streamable HTTP**.
+With the all-in-one quick start the MCP endpoint is
+`http://localhost:8080/mcp` on the same origin as the app. The composable
+Compose stack runs a dedicated `mcp` service on port 8765 and is what the
+examples below use.
 
 ```bash
 # in .env — no shared MCP token is configured
@@ -60,7 +62,7 @@ Install the published CLI with Node.js 20+:
 npm install -g @getwraith/cli
 wraith setup --client opencode
 wraith setup --client claude-desktop
-wraith status
+wraith status --client opencode
 ```
 
 From a repository checkout you can also run `node services/cli/bin/wraith.mjs`
@@ -85,8 +87,9 @@ skip sign-in, `--config <path>` to choose a file, `--print` to preview, or
 `--yes` for non-interactive setup. Codex and Mistral use `WRAITH_PAT` as an
 env reference and print the export line.
 
-`wraith doctor` / `wraith status --token` validates the app, MCP health and the
-personal token. `wraith uninstall --client <id|auto>` removes only the Wraith
+`wraith doctor` / `wraith status` validates the app, MCP health and the personal
+token. Pass `--token`/`WRAITH_PAT` or `--client <id|auto>` to read the saved
+token from that client config without copying it by hand. `wraith uninstall --client <id|auto>` removes only the Wraith
 entry. Operational commands use the personal token over MCP:
 
 ```bash

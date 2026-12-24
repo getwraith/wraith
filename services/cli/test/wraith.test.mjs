@@ -476,3 +476,22 @@ test("setup replaces a stale token from another instance", async (t) => {
   const written = JSON.parse(fs.readFileSync(configPath, "utf8"));
   assert.equal(written.mcpServers.wraith.headers.Authorization, "Bearer wraith_pat_mock_token_123");
 });
+
+
+test("status reads the saved token from a client config with --client", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-status-client-"));
+  const configPath = path.join(dir, "cursor.json");
+  fs.writeFileSync(configPath, JSON.stringify({
+    mcpServers: {
+      wraith: { url: `${url}/mcp`, headers: { Authorization: "Bearer wraith_pat_mock_token_123" } },
+    },
+  }, null, 2));
+  const result = await run([
+    "status", "--client", "cursor", "--config", configPath,
+    "--app-url", url, "--mcp-url", `${url}/mcp`,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /\[ok\] token: accepted/);
+});

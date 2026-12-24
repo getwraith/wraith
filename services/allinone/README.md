@@ -17,7 +17,8 @@ docker run -d --name wraith -p 8080:8080 -v wraith-data:/data \
   ghcr.io/getwraith/wraith:latest
 ```
 
-Open http://localhost:8080 and complete `/setup`.
+Open http://localhost:8080 and complete `/setup`. The published image supports
+`linux/amd64` and `linux/arm64` (including Apple Silicon Docker).
 
 - API + web + MCP: `http://localhost:8080`
 - Docs: `http://localhost:8080/docs/`

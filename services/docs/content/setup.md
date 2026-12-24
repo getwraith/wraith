@@ -82,9 +82,14 @@ curl -sS -c cookies.txt -X POST http://localhost:8080/api/v1/setup \
 ```
 
 A successful setup returns `201` and sets the session cookie (so the same
-`curl` cookie jar is signed in as the new admin). `display_name`, `email`,
-`setup_token` and `invites` are optional; each invite takes
-`{"role": "viewer|operator|admin", "email": "person@example.com"}` and the
+`curl` cookie jar is signed in as the new admin). Verify that session with:
+
+```bash
+curl -s -b cookies.txt http://localhost:8080/api/v1/auth/session
+```
+
+`display_name`, `email`, `setup_token` and `invites` are optional; each invite
+takes `{"role": "viewer|operator|admin", "email": "person@example.com"}` and the
 response includes its one-time invite URL. The same endpoints are used by the
 wizard at `/setup`.
 
