@@ -16,7 +16,7 @@ def test_remote_mcp_requires_account_token():
     from wraith_mcp.remote import create_remote_app
 
     app = create_remote_app()
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://localhost") as client:
         health = client.get("/healthz")
         assert health.status_code == 200
         assert health.json()["configured"] is True
@@ -63,7 +63,7 @@ def test_remote_mcp_forwards_verified_actor(monkeypatch):
 
     monkeypatch.setattr(remote.RemoteMCPAuthMiddleware, "_verify_personal_token", fake_verify)
     app = remote.create_remote_app()
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://localhost") as client:
         # A viewer token is accepted at the gateway; API-side RBAC enforces tools.
         viewer = client.post(
             "/mcp",
@@ -90,7 +90,7 @@ def test_remote_mcp_requires_https_when_enabled():
     from wraith_mcp.remote import create_remote_app
 
     app = create_remote_app(require_https=True)
-    with TestClient(app, base_url="http://testserver") as plain:
+    with TestClient(app, base_url="http://localhost") as plain:
         health = plain.get("/healthz")
         assert health.status_code == 200
         assert health.json()["require_https"] is True
@@ -116,3 +116,124 @@ def test_remote_mcp_requires_https_when_enabled():
             json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
         )
         assert bad_token.status_code == 401
+
+
+def _modern_headers(token="wraith_pat_viewer", method="tools/list", tool_name=None):
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": method,
+    }
+    if tool_name:
+        headers["Mcp-Name"] = tool_name
+    return headers
+
+
+def _modern_meta():
+    return {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "pytest", "version": "1.0"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+
+
+def _modern_body(method="tools/list", params=None, req_id=1):
+    payload = params if params is not None else {"_meta": _modern_meta()}
+    return {"jsonrpc": "2.0", "id": req_id, "method": method, "params": payload}
+
+
+def test_remote_mcp_supports_modern_stateless_protocol(monkeypatch):
+    import wraith_mcp.remote as remote
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(remote.RemoteMCPAuthMiddleware, "_verify_personal_token", lambda self, supplied: {"user": "u", "role": "viewer", "permissions": ["workspace:read"], "user_id": 1} if supplied == "wraith_pat_modern" else None)
+    app = remote.create_remote_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        discover = client.post(
+            "/mcp",
+            headers=_modern_headers("wraith_pat_modern", "server/discover"),
+            json=_modern_body("server/discover"),
+        )
+        assert discover.status_code == 200, discover.text
+        result = discover.json()["result"]
+        assert "2026-07-28" in result["supportedVersions"]
+        assert "mcp-session-id" not in discover.headers
+        listed = client.post(
+            "/mcp",
+            headers=_modern_headers("wraith_pat_modern", "tools/list"),
+            json=_modern_body("tools/list"),
+        )
+        assert listed.status_code == 200, listed.text
+        assert len(listed.json()["result"]["tools"]) == 37
+
+
+def test_remote_mcp_validates_origin_and_host(monkeypatch):
+    import wraith_mcp.remote as remote
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(remote.RemoteMCPAuthMiddleware, "_verify_personal_token", lambda self, supplied: {"user": "u", "role": "viewer", "permissions": ["workspace:read"], "user_id": 1} if supplied == "wraith_pat_viewer" else None)
+    app = remote.create_remote_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        body = _modern_body("tools/list")
+        good = client.post("/mcp", headers=_modern_headers(), json=body)
+        assert good.status_code == 200
+        bad_origin = client.post("/mcp", headers={**_modern_headers(), "Origin": "https://evil.example"}, json=body)
+        assert bad_origin.status_code == 403
+        bad_host = client.post("/mcp", headers={**_modern_headers(), "Host": "evil.example"}, json=body)
+        assert bad_host.status_code == 421
+
+
+def test_remote_mcp_rate_limits_authenticated_requests(monkeypatch):
+    import wraith_mcp.remote as remote
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("WRAITH_MCP_RATE_LIMIT", "2")
+    monkeypatch.setattr(remote.RemoteMCPAuthMiddleware, "_verify_personal_token", lambda self, supplied: {"user": "u", "role": "viewer", "permissions": ["workspace:read"], "user_id": 1} if supplied == "wraith_pat_viewer" else None)
+    app = remote.create_remote_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        body = _modern_body("tools/list")
+        first = client.post("/mcp", headers=_modern_headers(), json=body)
+        second = client.post("/mcp", headers=_modern_headers(), json=body)
+        third = client.post("/mcp", headers=_modern_headers(), json=body)
+        assert first.status_code == 200 and second.status_code == 200
+        assert third.status_code == 429
+        assert int(third.headers.get("retry-after", "0")) >= 1
+        # Public health checks are not part of the authenticated rate limit.
+        assert client.get("/healthz").status_code == 200
+
+
+def test_mcp_tools_expose_safety_annotations():
+    tools = {tool.name: tool for tool in mcp._tool_manager.list_tools()}
+    assert all(tool.annotations is not None for tool in tools.values())
+    fetch = tools["fetch_page"].annotations
+    assert fetch.read_only_hint is True
+    assert fetch.destructive_hint is False
+    assert fetch.open_world_hint is True
+    listing = tools["list_sources"].annotations
+    assert listing.read_only_hint is True and listing.open_world_hint is False
+    create = tools["create_source"].annotations
+    assert create.read_only_hint is False and create.destructive_hint is False
+    for name in ("delete_source", "delete_job", "delete_channel", "rotate_channel_secret"):
+        annotation = tools[name].annotations
+        assert annotation.read_only_hint is False
+        assert annotation.destructive_hint is True
+    assert tools["run_job"].annotations.open_world_hint is True
+
+
+def test_remote_mcp_allows_configured_public_origin_and_host(monkeypatch):
+    import wraith_mcp.remote as remote
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("WRAITH_MCP_PUBLIC_URL", "https://wraith.example.com/mcp")
+    monkeypatch.setenv("WRAITH_PUBLIC_URL", "https://wraith.example.com")
+    monkeypatch.setattr(remote.RemoteMCPAuthMiddleware, "_verify_personal_token", lambda self, supplied: {"user": "u", "role": "viewer", "permissions": ["workspace:read"], "user_id": 1} if supplied == "wraith_pat_viewer" else None)
+    app = remote.create_remote_app()
+    body = _modern_body("tools/list")
+    with TestClient(app, base_url="https://wraith.example.com") as client:
+        allowed = client.post("/mcp", headers={**_modern_headers(), "Origin": "https://wraith.example.com"}, json=body)
+        assert allowed.status_code == 200, allowed.text
+        bad_origin = client.post("/mcp", headers={**_modern_headers(), "Origin": "https://evil.example"}, json=body)
+        assert bad_origin.status_code == 403
+        bad_host = client.post("/mcp", headers={**_modern_headers(), "Host": "evil.example"}, json=body)
+        assert bad_host.status_code == 421
