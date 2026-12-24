@@ -26,7 +26,7 @@ exports and manual edits. No built-in chat.
   <img src="services/web/brand/readme-opencode-demo.gif" alt="Actual OpenCode TUI session using Wraith MCP to retrieve the 14 turtle families from the Scrape This Site iframe demo" width="840">
 </p>
 
-<p align="center"><sub>Actual OpenCode TUI capture · sanitized public demo data · <a href="services/web/brand/readme-opencode-demo.webm">60 fps WebM</a></sub></p>
+<p align="center"><sub>Actual OpenCode TUI capture · 3× speed · sanitized public demo data · <a href="services/web/brand/readme-opencode-demo.webm">60 fps WebM</a></sub></p>
 
 Everything runs in Docker: web app, API, MCP server, docs, PostgreSQL, Tor,
 Caddy (optional TLS edge) and a Go scheduler/delivery worker.
