@@ -9,7 +9,7 @@
     "lint": "next lint"
   },
   "dependencies": {
-    "@assistant-ui/react": "^0.15.40",
+    "@assistant-ui/react": "^0.15.44",
     "@assistant-ui/react-markdown": "^0.14.27",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lang-python": "^6.2.1",
