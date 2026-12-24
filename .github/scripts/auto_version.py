@@ -105,8 +105,10 @@ def main() -> int:
     app_current = version_from_tag(app_prev_tag, "app")
     cli_current = version_from_tag(cli_prev_tag, "cli")
 
-    app_commits = list(pending_commits(app_prev_tag))
-    cli_commits = list(pending_commits(cli_prev_tag))
+    all_for_app = list(pending_commits(app_prev_tag))
+    all_for_cli = list(pending_commits(cli_prev_tag))
+    app_commits = [item for item in all_for_app if item[0] == "app"]
+    cli_commits = [item for item in all_for_cli if item[0] == "cli"]
     app_bump = choose_bump(app_commits)
     cli_bump = choose_bump(cli_commits)
     app_next = next_version(app_current, app_bump) if app_bump else app_current
