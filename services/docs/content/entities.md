@@ -16,8 +16,8 @@ Wraith has a small, explicit data model. Understanding it makes two questions ea
 | **Job** | Name, schedule, workflow YAML, dispatch mode, enabled flag | Selects sources (`job_sources`) and channels (`job_channels`); has many revisions and runs |
 | **JobRevision** | Versioned workflow YAML, note, author, timestamp | Belongs to one job |
 | **Run** | One execution of a job or source refresh: status, counts, step stats, selected results, warnings, error, timing | Belongs to one job and/or source; creates items and deliveries |
-| **Channel** | Delivery destination: name, type (`webhook`/`slack`/`discord`), encrypted URL, mode (`digest`/`per_item`), enabled flag | Used by many jobs via `job_channels`; receives deliveries |
-| **Delivery** | One delivery attempt: status, HTTP status, item count, error, delivery key, timestamp | Belongs to one channel, job and run |
+| **Channel** | Delivery destination: name, type (`webhook`/`slack`/`discord`), encrypted URL and signing secret, mode (`digest`/`per_item`), enabled flag, last delivery/test health and error | Used by many jobs via `job_channels`; receives deliveries |
+| **Delivery** | One delivery record: status, HTTP status, item count, attempts, bytes sent, duration, sanitized error, stable delivery key, timestamps | Belongs to one channel, job and run |
 | **OutboxEvent** | Internal work queue for scheduled runs and deliveries (not exposed as a product entity) | Produced by job/source runs; consumed by the orchestrator |
 
 ## Relations
@@ -44,7 +44,7 @@ Key rules:
 - **A job selects sources, not items.** A job run reads each selected source, applies the workflow, and then delivers the resulting items. Items from a source show under a job in the UI when their creating run belonged to that job; source-refresh items show under *Source sample*.
 - **Workflows are versioned with the job.** Editing a workflow creates a new `JobRevision`; editing a recipe creates a new `SourceRevision`. Existing items keep their data; revisions are the audit trail.
 - **Channels are many-to-many with jobs.** A job can deliver to zero or more channels; a channel can be shared by several jobs.
-- **Delivery is durable.** A run writes items and outbox events first; the orchestrator retries deliveries with backoff and records failed attempts in `deliveries`.
+- **Delivery is durable and signed.** A run writes items and delivery work first; failures are retried with backoff, each attempt updates the delivery record, and generic webhooks carry a timestamped HMAC signature and stable delivery key. See [Channels & delivery](delivery.md).
 
 ## Item shape
 
@@ -69,7 +69,7 @@ Sources, jobs and channels are **configuration**. Runs, items and deliveries are
 - **Sources** show the recipe, revisions, egress mode, sample table with one column per custom field, sample capture route/time and a route check button.
 - **Jobs** show a results timeline graph in the header (stacked bars: timeline on the x-axis, selected results per day on the y-axis, split into new and existing results), the workflow editor, sample-aware previews, revisions, run history with retry/cancel and per-run selected results exports, plus attached channels.
 - **Results** groups collected items by **job** (with a separate **Source samples** group for items collected outside a job run), with filters and CSV/JSON export of the current view. Each job links to a detail page with an interactive results table: search, source filter, sortable columns, pagination, expandable row details and filtered CSV/JSON export. The **Runs** tab shows run history with its own export.
-- **Delivery** shows destinations and delivery log.
+- **Delivery** shows destination health cards (HTTPS status, masked endpoint, last delivery/test, job attachments), add/edit/pause/test/rotate-secret/delete controls, one-time signing secrets, and a filterable delivery log with HTTP status, attempts, bytes, duration, sanitized errors and manual retry. See [Channels & delivery](delivery.md).
 - **Connect** exposes the same entities and operations to external agents over MCP; **Settings** covers tokens, team users, proxies and audit. Tool results pass through the full stored records, including titles, content and field values.
 
 ## Designing a new source/job

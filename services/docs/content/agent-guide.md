@@ -50,13 +50,18 @@ naming see [Extracting fields](extracting-fields.md).
     `partial`, `error` or `cancelled`. `get_run` and `list_job_results` return
     the selected results with full field values; `export_job_results` returns CSV/JSON.
 11. `list_items(source_id=...)` to inspect stored items, field values and schema.
-12. Only if requested: `create_channel(...)`, then check `queue_status()`.
+12. Only if requested: `create_channel(...)` (generic webhooks return a
+    one-time `signing_secret`), `test_channel(channel_id)`, attach channels to
+    jobs, then check `queue_status()` / `list_deliveries()`. `update_channel`,
+    `rotate_channel_secret` and `delete_channel` are available for management;
+    `delete_channel` is destructive and needs an explicit request.
+    `retry_delivery(delivery_id)` requeues a failed or skipped job delivery.
 
 A successful setup ends with a source whose sample extracts the intended
 fields, a previewed workflow and a job whose latest run is `success` (or
 `partial` only when the warning is understood).
 
-## MCP tools (31)
+## MCP tools (37)
 
 | Tool | Arguments | Returns / notes |
 |---|---|---|
@@ -88,8 +93,14 @@ fields, a previewed workflow and a job whose latest run is `success` (or
 | `list_job_results` | `job_id`, `limit=50` | latest run's selected results with full field values |
 | `export_job_results` | `job_id`, `format="csv"` | latest run's selected results as CSV or JSON text |
 | `list_items` | optional `job_id`, `source_id`, `limit=50` | stored items with titles, content, URLs and field values |
-| `list_channels` | none | delivery channels (URLs masked) |
-| `create_channel` | `name`, `url`, `type="webhook"`, `mode="digest"`, `enabled=true` | delivery destination |
+| `list_channels` | none | delivery channels with masked URLs, signing-secret flag, job count and last delivery/test health |
+| `create_channel` | `name`, `url`, `type="webhook"`, `mode="digest"`, `enabled=true` | creates a validated HTTPS destination; generic webhooks return a one-time `signing_secret` |
+| `update_channel` | `channel_id` + optional `name`, `url`, `type`, `mode`, `enabled` | updates a channel; changed URLs are revalidated and re-encrypted |
+| `test_channel` | `channel_id` | sends a one-off test message; returns status, HTTP code, duration, bytes and error; updates test health |
+| `rotate_channel_secret` | `channel_id` | replaces a webhook signing secret and returns the new secret once |
+| `delete_channel` | `channel_id` | destructive; explicit operator request only |
+| `list_deliveries` | optional `limit=50`, `channel_id`, `job_id` | recent delivery attempts with channel/job names, status, HTTP code, items, attempts, bytes, duration and error |
+| `retry_delivery` | `delivery_id` | requeues a failed/skipped job delivery using the stored run results |
 | `queue_status` | none | pending/sent delivery counts |
 
 If a tool returns `{"ok": false, "error": "...", "error_type": "..."}`, treat

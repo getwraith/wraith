@@ -54,13 +54,17 @@ client configuration snippet. It never displays the token value.
 
 ### Companion CLI
 
-From a repository checkout with Node.js 20+:
+Install the published CLI with Node.js 20+:
 
 ```bash
-node services/cli/bin/wraith.mjs setup --client opencode
-node services/cli/bin/wraith.mjs setup --client claude-desktop
-node services/cli/bin/wraith.mjs status
+npm install -g @getwraith/cli
+wraith setup --client opencode
+wraith setup --client claude-desktop
+wraith status
 ```
+
+From a repository checkout you can also run `node services/cli/bin/wraith.mjs`
+with the same arguments.
 
 `setup` signs in with a local account, mints a personal token, and merges the
 Wraith MCP entry into the selected client config (backing up existing files to
@@ -349,7 +353,7 @@ recommended path; stdio is for local-only setups.
 
 ## Tools
 
-31 tools are exposed; the main flow is:
+37 tools are exposed; the main flow is:
 
 1. `wraith_overview` — counts of sources, jobs and pending/sent delivery.
 2. `list_sources`, `get_source`, `list_jobs`, `get_job` — understand current state.
@@ -377,9 +381,14 @@ recommended path; stdio is for local-only setups.
    include the workflow-selected items with full field values, and job pages
    expose retry/cancel history in the UI.
 8. `list_items` — inspect stored items with full titles, content and field values.
-9. `create_channel`, `list_channels`, `queue_status` — delivery.
-10. `delete_source`, `delete_job` — only on explicit operator request; source/job
-    edits are versioned, deletes are not.
+9. `list_channels`, `create_channel`, `update_channel`, `test_channel`,
+   `rotate_channel_secret`, `queue_status`, `list_deliveries`,
+   `retry_delivery` — delivery. Channels accept HTTPS destinations only and
+   generic webhooks return a one-time `signing_secret` for HMAC verification
+   (`X-Wraith-Signature`, `X-Wraith-Timestamp`, `X-Wraith-Delivery`). See
+   [Channels & delivery](delivery.md) for payloads and verification.
+10. `delete_source`, `delete_job`, `delete_channel` — only on explicit operator
+    request; source/job/channel edits are versioned/audited, deletes are not.
 
 Tool failures return `{"ok": false, "error": "...", "error_type": "..."}`. Error
 categories are stable and non-sensitive (`timeout`, `blocked`, `unreachable`,

@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 from anonymity.egress import EgressClient
 from wraith_worker.extract import ScrapedDocument
+from wraith_core.channels import webhook_headers
 from wraith_core.secrets import mask_webhook
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,9 @@ class DeliveryResult:
     http_status: Optional[int] = None
     error: Optional[str] = None
     items: int = 0
+    bytes_sent: int = 0
+    requests: int = 0
+    duration_ms: Optional[int] = None
 
     @property
     def ok(self) -> bool:
@@ -355,8 +359,13 @@ def deliver_job(
     egress: EgressClient,
     mode: str = "inherit",
     test: bool = False,
+    *,
+    delivery_key: Optional[str] = None,
+    signing_secret: Optional[str] = None,
 ) -> DeliveryResult:
     """Post a job's processed items to one channel."""
+    import time
+
     builder = JOB_PAYLOAD_BUILDERS.get(
         channel.get("type", "webhook"), _job_webhook_payload
     )
@@ -371,18 +380,31 @@ def deliver_job(
         else:
             payloads = [builder(job, items, False)]
 
+    started = time.monotonic()
     sent = 0
+    total_bytes = 0
+    requests_sent = 0
     last_status: Optional[int] = None
     last_error: Optional[str] = None
+    channel_type = channel.get("type", "webhook")
     for payload in payloads:
         try:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers = webhook_headers(
+                secret=signing_secret if channel_type == "webhook" else None,
+                body=body,
+                delivery_key=delivery_key,
+                event=str(payload.get("event") or ("job.test" if test else "job.items")),
+            )
             response = egress.post(
                 url,
-                data=json.dumps(payload, ensure_ascii=False),
-                headers={"Content-Type": "application/json"},
+                data=body,
+                headers=headers,
                 timeout=15,
                 retries=2,
             )
+            requests_sent += 1
+            total_bytes += len(body)
             last_status = response.status_code
             if response.status_code >= 300:
                 last_error = f"HTTP {response.status_code}: {response.text[:200]}"
@@ -391,7 +413,7 @@ def deliver_job(
         except Exception as exc:
             last_error = _safe_error(exc, url)
             break
-
+    duration_ms = int((time.monotonic() - started) * 1000)
     if last_error:
         logger.warning(
             "Job delivery to %s (%s) failed: %s",
@@ -399,11 +421,17 @@ def deliver_job(
             channel.get("type"),
             last_error,
         )
-        return DeliveryResult("error", last_status, last_error, sent)
+        return DeliveryResult(
+            "error", last_status, last_error, sent,
+            bytes_sent=total_bytes, requests=requests_sent, duration_ms=duration_ms,
+        )
     logger.info(
         "Delivered %s job item(s) to %s (%s)",
         sent,
         channel.get("name"),
         channel.get("type"),
     )
-    return DeliveryResult("ok", last_status, None, sent)
+    return DeliveryResult(
+        "ok", last_status, None, sent,
+        bytes_sent=total_bytes, requests=requests_sent, duration_ms=duration_ms,
+    )
