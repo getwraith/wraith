@@ -207,17 +207,17 @@ cd services/docs/site && npm install && npm run build
 ## Releases
 
 Wraith has two independent GitHub release tracks, both versioned automatically
-from Conventional Commits by
-[Release Please](https://github.com/googleapis/release-please):
+from Conventional Commits:
 
-- Write commits/PR titles as Conventional Commits (`feat:`, `fix:`,
-  `feat(cli):`, `BREAKING CHANGE:`). On every push to `main`, the
-  `Release Please` workflow maintains release pull requests with the next
-  semantic version and changelog for the app (`version.txt`, `CHANGELOG.md`) and
-  the CLI (`services/cli/package.json`, `services/cli/CHANGELOG.md`). Merging a
-  release PR creates the prefixed tag (`app-vX.Y.Z` or `cli-vX.Y.Z`) and GitHub
-  Release, then dispatches the matching release workflow. There is no manual
-  version bump or tag step.
+- Write commits as Conventional Commits (`feat:`, `fix:`, `feat(cli):`,
+  `fix(cli):`, `BREAKING CHANGE:`). On every push to `main`, the
+  `Automatic Versioning` workflow computes the next semantic version from
+  commits since the latest `app-v*` / `cli-v*` tag (pre-1.0: breaking and `feat`
+  bump minor, `fix`/`perf` bump patch; other types do not bump), creates and
+  pushes the new prefixed tag(s), and dispatches the matching release workflow.
+  Release tags are the version source of truth; the CLI release workflow aligns
+  the packaged `package.json` version to its tag before publishing. There is no
+  manual bump or tag step, and no direct push to protected `main`.
 - **Wraith App** — tag `app-vX.Y.Z` (or `app-vX.Y.Z-rc.1`). The
   `Wraith App release` workflow runs Python/Go verification, builds and pushes
   the app images to GHCR (`wraith-api`, `wraith-mcp`, `wraith-web`,
