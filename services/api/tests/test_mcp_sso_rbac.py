@@ -138,6 +138,7 @@ def test_oauth_discovery_registration_authorize_and_token(app_and_client):
     assert body["authorization_endpoint"] == "https://wraith.test/api/v1/oauth/authorize"
     assert body["token_endpoint"] == "https://wraith.test/api/v1/oauth/token"
     assert body["registration_endpoint"] == "https://wraith.test/api/v1/oauth/register"
+    assert body["service_documentation"] == "https://getwraith.github.io/wraith-website/docs/"
     assert "S256" in body["code_challenge_methods_supported"]
     assert client.get("/api/v1/oauth/metadata").json() == body
 

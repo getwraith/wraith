@@ -125,21 +125,6 @@ services:
       retries: 10
     networks: [wraith]
 
-  docs:
-    build:
-      context: .
-      dockerfile: services/docs/Dockerfile
-    image: wraith-docs:local
-    restart: unless-stopped
-    ports:
-      - "${WRAITH_BIND_ADDRESS:-127.0.0.1}:${WRAITH_DOCS_PORT:-3001}:80"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 10
-    networks: [wraith]
-
   orchestrator:
     build:
       context: ./services/orchestrator
@@ -171,7 +156,7 @@ services:
       dockerfile: services/web/Dockerfile
       args:
         WRAITH_API_INTERNAL_URL: http://api:8000
-        WRAITH_DOCS_PUBLIC_URL: ${WRAITH_DOCS_PUBLIC_URL:-http://localhost:3001}
+        WRAITH_DOCS_PUBLIC_URL: ${WRAITH_DOCS_PUBLIC_URL:-https://getwraith.github.io/wraith-website}
     image: wraith-web:local
     restart: unless-stopped
     depends_on:
@@ -205,8 +190,6 @@ services:
       mcp:
         condition: service_healthy
       web:
-        condition: service_healthy
-      docs:
         condition: service_healthy
     environment:
       WRAITH_DOMAIN: ${WRAITH_DOMAIN:-localhost}

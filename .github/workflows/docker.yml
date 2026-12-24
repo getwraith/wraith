@@ -18,9 +18,6 @@ jobs:
           - name: MCP
             file: services/mcp/Dockerfile
             context: .
-          - name: Docs
-            file: services/docs/Dockerfile
-            context: .
           - name: Web
             file: services/web/Dockerfile
             context: .

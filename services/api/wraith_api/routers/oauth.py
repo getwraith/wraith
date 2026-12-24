@@ -160,7 +160,7 @@ def register_oauth_routes(app: FastAPI) -> None:
             "token_endpoint_auth_methods_supported": ["none"],
             "code_challenge_methods_supported": ["S256"],
             "scopes_supported": list(PERMISSIONS),
-            "service_documentation": f"{public}/docs/",
+            "service_documentation": "https://getwraith.github.io/wraith-website/docs/",
         }
 
     @app.get("/.well-known/oauth-authorization-server")

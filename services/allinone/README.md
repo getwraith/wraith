@@ -8,7 +8,7 @@ It bundles:
 - Next.js web app, FastAPI API, remote MCP server, Go scheduler/delivery worker
 - PostgreSQL database (data under `/data/pg`)
 - Tor SOCKS + control ports (data under `/data/tor`)
-- Docusaurus documentation and nginx reverse proxy on port `8080`
+- nginx reverse proxy on port `8080`
 
 ## Run
 
@@ -21,7 +21,7 @@ Open http://localhost:8080 and complete `/setup`. The published image supports
 `linux/amd64` and `linux/arm64` (including Apple Silicon Docker).
 
 - API + web + MCP: `http://localhost:8080`
-- Docs: `http://localhost:8080/docs/`
+- Docs: https://getwraith.github.io/wraith-website/docs/
 - MCP endpoint: `http://localhost:8080/mcp`
 - All persistent state: `/data` (`wraith-data` volume)
 

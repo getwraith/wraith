@@ -25,18 +25,6 @@
 		reverse_proxy mcp:8765
 	}
 
-	handle /docs* {
-		reverse_proxy docs:80
-	}
-
-	handle /assets/* {
-		reverse_proxy docs:80
-	}
-
-	handle /img/* {
-		reverse_proxy docs:80
-	}
-
 	handle {
 		reverse_proxy web:3000
 	}
