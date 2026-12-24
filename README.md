@@ -10,6 +10,7 @@
   <a href="https://github.com/getwraith/wraith/actions/workflows/ci.yml"><img src="https://github.com/getwraith/wraith/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/getwraith/wraith/actions/workflows/app-release.yml"><img src="https://github.com/getwraith/wraith/actions/workflows/app-release.yml/badge.svg" alt="App release"></a>
   <a href="https://github.com/getwraith/wraith/actions/workflows/cli-release.yml"><img src="https://github.com/getwraith/wraith/actions/workflows/cli-release.yml/badge.svg" alt="CLI release"></a>
+  <a href="https://www.npmjs.com/package/@getwraith/cli"><img src="https://img.shields.io/npm/v/@getwraith/cli?label=cli" alt="@getwraith/cli npm version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/getwraith/wraith" alt="MIT License"></a>
 </p>
 
