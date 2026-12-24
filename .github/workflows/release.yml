@@ -1,4 +1,4 @@
-name: Release Please
+name: Automatic Versioning
 
 on:
   push:
@@ -7,45 +7,30 @@ on:
 
 permissions:
   contents: write
-  pull-requests: write
   actions: write
 
 jobs:
-  release-please:
+  version:
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message || '', 'chore(release):')
     runs-on: ubuntu-latest
     steps:
-      - uses: googleapis/release-please-action@v5
-        id: release
+      - uses: actions/checkout@v7
         with:
-          config-file: .github/release-please-config.json
-          manifest-file: .release-please-manifest.json
-      - name: Dispatch CI for release pull requests
-        if: steps.release.outputs.prs_created == 'true'
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Compute and apply semantic version bump
+        id: version
+        shell: bash
+        run: python3 .github/scripts/auto_version.py --apply
+      - name: Dispatch CLI release workflow
+        if: steps.version.outputs.cli_tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh pr list --state open --limit 20 --json number,headRefName \
-            --jq '.[] | select(.headRefName | startswith("release-please--")) | "\(.number)\t\(.headRefName)"' |
-            while IFS=$'\t' read -r number branch; do
-              [[ -z "${branch}" ]] && continue
-              echo "Dispatching CI for release PR #${number} (${branch})"
-              gh workflow run ci.yml --ref "${branch}"
-            done
-      - name: Trigger release workflows
+          TAG: ${{ steps.version.outputs.cli_tag }}
+        run: gh workflow run cli-release.yml --ref "${TAG}"
+      - name: Dispatch app release workflow
+        if: steps.version.outputs.app_tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APP_RELEASED: ${{ steps.release.outputs.release_created }}
-          APP_TAG: ${{ steps.release.outputs.tag_name }}
-          CLI_RELEASED: ${{ steps.release.outputs['services/cli--release_created'] }}
-          CLI_TAG: ${{ steps.release.outputs['services/cli--tag_name'] }}
-        run: |
-          set -euo pipefail
-          if [[ "${APP_RELEASED}" == "true" && -n "${APP_TAG}" ]]; then
-            echo "Dispatching app release workflow for ${APP_TAG}"
-            gh workflow run app-release.yml --ref "${APP_TAG}"
-          fi
-          if [[ "${CLI_RELEASED}" == "true" && -n "${CLI_TAG}" ]]; then
-            echo "Dispatching CLI release workflow for ${CLI_TAG}"
-            gh workflow run cli-release.yml --ref "${CLI_TAG}"
-          fi
+          TAG: ${{ steps.version.outputs.app_tag }}
+        run: gh workflow run app-release.yml --ref "${TAG}"
