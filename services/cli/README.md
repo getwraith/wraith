@@ -45,8 +45,9 @@ Release: run tests with `node --test test/*.test.mjs`, verify the tarball with
 `bin/wraith.mjs` and `wraith.mjs`; the check and `prepublishOnly` gate reject
 unexpected files and secret-like values such as tokens, private keys or
 credential environment assignments. The `Wraith CLI release` workflow verifies
-the tag, stages `@getwraith/cli` for npm with `npm stage publish` using the
-`NPM_TOKEN` repository secret, and creates a separate GitHub Release titled
+the tag, publishes `@getwraith/cli` to npm with provenance using the
+`NPM_TOKEN` repository secret (falling back to `npm stage publish` if the token
+is staging-only), and creates a separate GitHub Release titled
 `Wraith CLI vX.Y.Z` with the standalone `getwraith-cli-X.Y.Z.tgz` package
-attached. Approve the staged version in npm to publish it. Wraith app releases
-use `app-vX.Y.Z` tags and are separate.
+attached. For a staged publish, approve the version in npm to make it public.
+Wraith app releases use `app-vX.Y.Z` tags and are separate.

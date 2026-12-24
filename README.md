@@ -208,15 +208,16 @@ Wraith has two independent GitHub release tracks:
   source archives.
 - **Wraith CLI** — bump `services/cli/package.json`, then tag `cli-vX.Y.Z`.
   The `Wraith CLI release` workflow runs CLI tests, verifies the tag matches
-  `package.json`, stages `@getwraith/cli` for npm (`npm stage publish`, ready for
-  approval), and creates a separate GitHub Release titled `Wraith CLI vX.Y.Z`
+  `package.json`, publishes `@getwraith/cli` to npm with provenance (falling back
+  to `npm stage publish` for staging-only tokens), verifies the registry version,
+  and creates a separate GitHub Release titled `Wraith CLI vX.Y.Z`
   with the standalone `getwraith-cli-X.Y.Z.tgz` offline package.
 
 Repository secrets:
-- `NPM_TOKEN` — stages the CLI npm package when present (a staging-capable or
-  publish-capable npm token; approve the staged version in npm after the run).
-  Without it, the `Wraith CLI` GitHub Release and offline tarball are still
-  created.
+- `NPM_TOKEN` — publishes the CLI npm package when present (a publish-capable
+  token publishes immediately; a staging-only token stages the version for
+  approval in npm). Without it, the `Wraith CLI` GitHub Release and offline
+  tarball are still created.
 - `GITHUB_TOKEN` — built in; used for GHCR image pushes and GitHub Release creation.
 
 The app and CLI workflows never create or update each other's releases.
