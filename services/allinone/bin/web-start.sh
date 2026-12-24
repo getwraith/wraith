@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+export PORT=3000 HOSTNAME=127.0.0.1 NODE_ENV=production
+export WRAITH_API_INTERNAL_URL=http://127.0.0.1:8000
+export WRAITH_MCP_INTERNAL_URL=http://127.0.0.1:8765
+export WRAITH_MCP_PUBLIC_URL WRAITH_PUBLIC_URL WRAITH_DOCS_PUBLIC_URL
+export OIDC_ENABLED="${OIDC_ENABLED:-0}"
+cd /app/web
+exec node server.js

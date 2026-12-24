@@ -6,9 +6,14 @@ administrator.
 
 ## Local or hosted stack
 
-Start the published images as shown in the [quick start](index.md), then open
-`http://localhost:3000` (or your public URL). An empty instance redirects to
-`/setup`.
+Start the single all-in-one container as shown in the [quick start](index.md):
+
+```bash
+docker run -d --name wraith -p 8080:8080 -v wraith-data:/data ghcr.io/getwraith/wraith:latest
+```
+
+Open `http://localhost:8080` (or your public URL). An empty instance redirects
+to `/setup`. The composable stack exposes the same wizard on port 3000.
 
 ### Step 1 — workspace and first admin
 

@@ -1,0 +1,8 @@
+SocksPort 127.0.0.1:9050
+ControlPort 127.0.0.1:9051
+MaxCircuitDirtiness 120
+NewCircuitPeriod 60
+CircuitBuildTimeout 30
+NumEntryGuards 8
+SafeLogging 1
+Log notice stdout
