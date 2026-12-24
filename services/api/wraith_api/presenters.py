@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from wraith_core.errors import DEFAULT_RUN_ERROR, public_error
 from wraith_core.models import Job, JobChannel, JobSource, Run, RunSource, Source
 
 
@@ -72,7 +73,7 @@ def run_out(run: Optional[Run], session: Session, *, include_results: bool = Fal
             "route": row.route,
             "items_found": row.items_found,
             "items_new": row.items_new,
-            "error": row.error,
+            "error": public_error(row.error, default=DEFAULT_RUN_ERROR) if row.error else None,
         }
         for row in session.scalars(select(RunSource).where(RunSource.run_id == run.id))
     ]
@@ -91,8 +92,11 @@ def run_out(run: Optional[Run], session: Session, *, include_results: bool = Fal
         "egress_metrics": getattr(run, "egress_metrics", None) or {},
         "selected_items_count": len(run.selected_items or []),
         **({"selected_items": run.selected_items or []} if include_results else {}),
-        "warnings": run.warnings,
-        "error": run.error,
+        "warnings": [
+            public_error(warning, default="A step could not be completed.")
+            for warning in (run.warnings or [])
+        ],
+        "error": public_error(run.error, default=DEFAULT_RUN_ERROR) if run.error else None,
         "idempotency_key": run.idempotency_key,
         "started_at": iso(run.started_at),
         "finished_at": iso(run.finished_at),

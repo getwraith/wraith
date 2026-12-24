@@ -13,7 +13,8 @@ from urllib.parse import urljoin
 from anonymity.egress import get_egress
 from anonymity.useragents import random_user_agent
 from wraith_worker.extract import clean_text, find_title, parse_html
-from wraith_core.security import UnsafeTargetError, validate_target_url
+from wraith_core.security import UnsafeTargetError
+from wraith_worker.safe_fetch import install_browser_guard, safe_get, validate_worker_url
 
 logger = logging.getLogger(__name__)
 
@@ -145,13 +146,15 @@ def _summary(html: str, base_url: str, max_chars: int) -> Dict[str, Any]:
 
 
 def fetch_page(url: str, *, include_html: bool = False, max_chars: int = 8000, egress=None) -> Dict[str, Any]:
-    try:
-        target = validate_target_url((url or "").strip())
-    except UnsafeTargetError as exc:
-        raise ValueError(str(exc))
     client = egress or get_egress()
     try:
-        response = client.get(target)
+        target = validate_worker_url((url or "").strip(), client)
+    except UnsafeTargetError as exc:
+        raise ValueError(str(exc))
+    try:
+        response = safe_get(client, target)
+    except UnsafeTargetError as exc:
+        raise ValueError(str(exc))
     except Exception as exc:
         logger.warning("Anonymous fetch failed for %s: %s", target, exc)
         raise ValueError("The page could not be reached anonymously right now. Try again in a moment.")
@@ -182,8 +185,9 @@ def fetch_page(url: str, *, include_html: bool = False, max_chars: int = 8000, e
 
 
 def browser_render(url: str, *, wait_ms: int = 1500, include_html: bool = True, max_chars: int = 8000, egress=None) -> Dict[str, Any]:
+    egress = egress or get_egress()
     try:
-        target = validate_target_url((url or "").strip())
+        target = validate_worker_url((url or "").strip(), egress)
     except UnsafeTargetError as exc:
         raise ValueError(str(exc))
     from wraith_worker.browser_runtime import context_options, launch_args, load_sync_playwright
@@ -192,7 +196,6 @@ def browser_render(url: str, *, wait_ms: int = 1500, include_html: bool = True, 
         sync_playwright, stealth = load_sync_playwright()
     except ImportError as exc:
         raise ValueError("The browser runtime is not installed in this container. Rebuild with INSTALL_BROWSER=1.") from exc
-    egress = egress or get_egress()
     from wraith_worker.browser_engine import _browser_proxy
 
     wait_ms = max(0, min(int(wait_ms or 0), 15000))
@@ -226,12 +229,16 @@ def browser_render(url: str, *, wait_ms: int = 1500, include_html: bool = True, 
                     context = browser.new_context(
                         **context_options(stealth, egress.config.verify_tls)
                     )
+                    install_browser_guard(context, egress)
                     page = context.new_page()
                     page.set_default_timeout(25000)
                     navigation_response = page.goto(target, wait_until="domcontentloaded", timeout=35000)
                     settle_page(page, wait_ms)
                     html = page.content()
-                    final_url = page.url
+                    try:
+                        final_url = validate_worker_url(page.url, egress)
+                    except UnsafeTargetError as exc:
+                        raise ValueError(str(exc)) from exc
                     title = page.title()
                     if navigation_response is not None:
                         try:

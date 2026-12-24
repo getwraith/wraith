@@ -572,3 +572,93 @@ def test_sample_refresh_returns_up_to_50_items(app_and_client, monkeypatch):
     detail = client.get(f"/api/v1/sources/{source_id}").json()
     assert detail["sample"]["count"] == 50
     assert len(detail["sample"]["items"]) == 50
+
+
+def test_source_run_and_client_idempotency_key_for_job_runs(app_and_client):
+    from wraith_core.models import OutboxEvent, Run
+
+    app, client = app_and_client
+    csrf = login(client)
+    source_id = create_source(client, csrf)
+    source_run = client.post(f"/api/v1/sources/{source_id}/run", headers={"X-CSRF-Token": csrf})
+    assert source_run.status_code == 202, source_run.text
+    assert source_run.json()["status"] == "queued"
+
+    job_id = create_job(client, csrf, source_id)
+    queued = client.post(
+        f"/api/v1/jobs/{job_id}/run",
+        json={"idempotency_key": "mcp:test-request-1", "reprocess_existing": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert queued.status_code == 202, queued.text
+    assert queued.json()["idempotency_key"] == "mcp:test-request-1"
+    with app.state.session_factory() as session:
+        event = session.query(OutboxEvent).order_by(OutboxEvent.id.desc()).first()
+        assert event.topic == "run.job"
+        assert event.payload["idempotency_key"] == "mcp:test-request-1"
+        assert event.payload["reprocess_existing"] is False
+        run = Run(kind="job", job_id=job_id, status="running", idempotency_key="mcp:test-request-1")
+        session.add(run)
+        session.commit()
+        run_id = run.id
+    filtered = client.get(f"/api/v1/runs?job_id={job_id}&idempotency_key=mcp:test-request-1")
+    assert filtered.status_code == 200
+    assert [item["id"] for item in filtered.json()["runs"]] == [run_id]
+    assert filtered.json()["runs"][0]["idempotency_key"] == "mcp:test-request-1"
+    invalid = client.post(
+        f"/api/v1/jobs/{job_id}/run",
+        json={"idempotency_key": "bad key with spaces"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert invalid.status_code == 400
+
+
+def test_run_errors_and_warnings_are_sanitized_in_api_responses(app_and_client):
+    from wraith_core.models import Run
+
+    app, client = app_and_client
+    csrf = login(client)
+    source_id = create_source(client, csrf)
+    with app.state.session_factory() as session:
+        run = Run(
+            kind="source",
+            source_id=source_id,
+            status="error",
+            error="ProxyError: SOCKS5 user:secret@proxy.internal:9050 failed",
+            warnings=[
+                "EgressError: All egress attempts failed for https://example.com/",
+                "AI step skipped: no model provider configured.",
+            ],
+        )
+        session.add(run)
+        session.commit()
+        run_id = run.id
+    detail = client.get(f"/api/v1/runs/{run_id}")
+    assert detail.status_code == 200
+    body = detail.json()["run"]
+    text = json.dumps({"error": body["error"], "warnings": body["warnings"]}).lower()
+    assert "proxy" not in text and "socks" not in text and "egress" not in text and "secret" not in text
+    assert body["error"].startswith("The operation could not be completed")
+    assert "AI step skipped" in body["warnings"][1]
+    listed = client.get(f"/api/v1/runs?source_id={source_id}").json()["runs"]
+    assert listed[0]["error"] == body["error"]
+    exported = client.get("/api/v1/runs/export?format=json").json()
+    assert "ProxyError" not in json.dumps(exported)
+
+
+def test_worker_persists_sanitized_run_error(app_and_client, monkeypatch):
+    import wraith_worker.executor as executor
+
+    app, client = app_and_client
+    csrf = login(client)
+    source_id = create_source(client, csrf)
+
+    def fail_run(site, egress=None):
+        raise RuntimeError("ProxyError: SOCKS5 user:secret@proxy.internal:9050 failed")
+
+    monkeypatch.setattr(executor, "run_site", fail_run)
+    with app.state.session_factory() as session:
+        run = executor.execute_source(session, source_id)
+        assert run.status == "error"
+        assert run.error == "The source could not be completed. Check the source and try again."
+        assert "proxy" not in run.error.lower() and "secret" not in run.error.lower()

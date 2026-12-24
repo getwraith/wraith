@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from wraith_core.items import Item
+from wraith_core.errors import public_error
 from wraith_core.workflow import WorkflowError, preview_workflow, validate_workflow
 from wraith_worker.engine import validate_script
 from wraith_api.deps import get_session, require_permission
@@ -22,7 +23,7 @@ def register_page_routes(app: FastAPI) -> None:
         try:
             return resolve_egress_mode(session, mode or "tor")
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            raise HTTPException(status_code=400, detail=public_error(exc, default="The selected access mode is not available right now."))
 
     def _page_error(exc: Exception):
         message = str(exc)
@@ -119,7 +120,7 @@ def register_page_routes(app: FastAPI) -> None:
                 egress=egress,
             )
         except ScriptError as exc:
-            raise HTTPException(status_code=400, detail={"message": str(exc), "error_type": "recipe_error"})
+            raise HTTPException(status_code=400, detail={"message": public_error(exc, default="The recipe could not be run against that URL. Check the target and try again."), "error_type": "recipe_error"})
         except Exception:
             raise HTTPException(
                 status_code=400,

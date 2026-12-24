@@ -15,7 +15,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin
 
 from anonymity.egress import EgressClient, EgressError, Route, get_egress
-from wraith_core.security import UnsafeTargetError, check_script_size, validate_target_url
+from wraith_core.errors import public_error
+from wraith_core.security import UnsafeTargetError, check_script_size
 from wraith_worker.browser_engine import _browser_proxy, run_browser
 from wraith_worker.errors import RunResult, ScrapeError, ScriptError
 from wraith_worker.extraction import (
@@ -40,6 +41,7 @@ from wraith_worker.extractors import (
     register_extractor,
 )
 from wraith_worker.jsonld import extract_jsonld
+from wraith_worker.safe_fetch import safe_get, validate_worker_url
 from wraith_worker.recipe import (
     ALLOWED_ACTIONS,
     MAX_ITEMS,
@@ -64,9 +66,8 @@ def run_json(site: dict, script: dict, egress: EgressClient) -> RunResult:
     """Extract items from a JSON document (API response)."""
     config = script.get("json") or {}
     base = site["base_url"].rstrip("/") + "/"
-    url = _resolve(base, config.get("url") or base)
-    url = validate_target_url(url)
-    response = egress.get(url)
+    url = validate_worker_url(_resolve(base, config.get("url") or base), egress)
+    response = safe_get(egress, url)
     _raise(response)
     try:
         data = json.loads(response.text)
@@ -127,10 +128,10 @@ def run_sitemap(site: dict, script: dict, egress: EgressClient) -> RunResult:
 
     config = script.get("sitemap") or {}
     base = site["base_url"].rstrip("/") + "/"
-    url = validate_target_url(_resolve(base, config.get("url") or base))
+    url = validate_worker_url(_resolve(base, config.get("url") or base), egress)
     prefix = config.get("url_prefix") or ""
     if prefix:
-        prefix = validate_target_url(prefix)
+        prefix = validate_worker_url(prefix, egress)
     try:
         max_items = int(config.get("max_items", 25))
     except (TypeError, ValueError):
@@ -146,7 +147,7 @@ def run_sitemap(site: dict, script: dict, egress: EgressClient) -> RunResult:
     def fetch_entries(sitemap_url: str, depth: int = 0):
         if depth > 2:
             return []
-        response = egress.get(sitemap_url)
+        response = safe_get(egress, sitemap_url)
         response.raise_for_status()
         try:
             root = SafeET.fromstring(response.content)
@@ -159,7 +160,8 @@ def run_sitemap(site: dict, script: dict, egress: EgressClient) -> RunResult:
                 loc = child.find("sm:loc", SITEMAP_NS)
                 if loc is not None and loc.text:
                     try:
-                        found.extend(fetch_entries(loc.text.strip(), depth + 1))
+                        child_url = validate_worker_url(loc.text.strip(), egress)
+                        found.extend(fetch_entries(child_url, depth + 1))
                     except Exception as exc:
                         logger.warning("Child sitemap failed %s: %s", loc.text, exc)
             return found
@@ -177,7 +179,11 @@ def run_sitemap(site: dict, script: dict, egress: EgressClient) -> RunResult:
     try:
         entries = fetch_entries(url)
     except Exception as exc:
-        return RunResult(items=[], route=getattr(egress, "last_route", None), warnings=[f"Sitemap failed: {exc}"])
+        return RunResult(
+            items=[],
+            route=getattr(egress, "last_route", None),
+            warnings=[f"Sitemap failed: {public_error(exc, default='could not be read.')}"],
+        )
     for loc, lastmod in entries:
         if loc in seen:
             continue
@@ -203,7 +209,8 @@ def run_sitemap(site: dict, script: dict, egress: EgressClient) -> RunResult:
         if len(documents) >= max_items:
             break
         try:
-            response = egress.get(loc)
+            target = validate_worker_url(loc, egress)
+            response = safe_get(egress, target)
             response.raise_for_status()
             document = extract_article(
                 response.text,
@@ -213,7 +220,7 @@ def run_sitemap(site: dict, script: dict, egress: EgressClient) -> RunResult:
             )
             documents.append(document)
         except Exception as exc:
-            warnings.append(f"{loc}: {type(exc).__name__}: {exc}")
+            warnings.append(f"{loc}: {public_error(exc, default='could not be fetched.')}")
     return RunResult(
         items=documents,
         route=getattr(egress, "last_route", None),
@@ -232,11 +239,11 @@ def run_http(site: dict, script: dict, egress: EgressClient) -> RunResult:
         if action == "goto":
             current_url = _resolve(current_url, step.get("url", "/"))
             try:
-                current_url = validate_target_url(current_url)
-                response = egress.get(current_url)
+                current_url = validate_worker_url(current_url, egress)
+                response = safe_get(egress, current_url)
                 _raise(response)
-                current_url = validate_target_url(
-                    getattr(response, "url", current_url) or current_url
+                current_url = validate_worker_url(
+                    getattr(response, "url", current_url) or current_url, egress
                 )
             except UnsafeTargetError as exc:
                 raise ScrapeError(f"goto blocked by security policy: {exc}") from exc
@@ -288,7 +295,7 @@ def run_http(site: dict, script: dict, egress: EgressClient) -> RunResult:
         )
 
     if html is None:
-        response = egress.get(current_url)
+        response = safe_get(egress, current_url)
         _raise(response)
         html = response.text
 
@@ -324,11 +331,11 @@ def run_http(site: dict, script: dict, egress: EgressClient) -> RunResult:
         warning = None
         if extract.get("follow") and values.get("url"):
             try:
-                values["url"] = validate_target_url(values["url"], current_url)
-                response = egress.get(values["url"])
+                values["url"] = validate_worker_url(values["url"], egress, base=current_url)
+                response = safe_get(egress, values["url"])
                 _raise(response)
-                values["url"] = validate_target_url(
-                    getattr(response, "url", values["url"]) or values["url"]
+                values["url"] = validate_worker_url(
+                    getattr(response, "url", values["url"]) or values["url"], egress
                 )
                 article_soup = parse_html(response.text)
                 article_values = _fields_from_root(
@@ -372,7 +379,7 @@ def run_site(site: dict, egress: Optional[EgressClient] = None) -> RunResult:
     """Execute one site's script and return extracted documents."""
     egress = egress or get_egress()
     try:
-        base_url = validate_target_url(site.get("base_url", ""))
+        base_url = validate_worker_url(site.get("base_url", ""), egress)
     except UnsafeTargetError as exc:
         raise ScriptError(f"blocked by security policy: {exc}") from exc
     site = dict(site)

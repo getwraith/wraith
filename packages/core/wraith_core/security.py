@@ -3,6 +3,7 @@
 import ipaddress
 import os
 import re
+import socket
 from typing import Optional
 from urllib.parse import urljoin, urlparse
 
@@ -60,6 +61,7 @@ def validate_target_url(
     url: str,
     base: Optional[str] = None,
     allow_private: Optional[bool] = None,
+    check_dns: bool = False,
 ) -> str:
     """Normalize and validate a user-supplied scrape target.
 
@@ -108,6 +110,22 @@ def validate_target_url(
             raise UnsafeTargetError(
                 f"Private, loopback or reserved address {hostname!r} is not allowed."
             )
+        if check_dns and not valid_ip_literal:
+            scheme_port = port or (443 if parsed.scheme == "https" else 80)
+            try:
+                addresses = socket.getaddrinfo(
+                    hostname, scheme_port, type=socket.SOCK_STREAM
+                )
+            except socket.gaierror as exc:
+                raise UnsafeTargetError(
+                    f"Target host {hostname!r} could not be resolved."
+                ) from exc
+            for info in addresses:
+                resolved = str(info[4][0])
+                if _blocked_ip(resolved):
+                    raise UnsafeTargetError(
+                        f"Target host {hostname!r} resolves to a private or reserved address and is not allowed."
+                    )
     return candidate
 
 

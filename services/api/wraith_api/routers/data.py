@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from wraith_core.errors import DEFAULT_RUN_ERROR, public_error
 from wraith_core.items import Item
 from wraith_core.models import (
     Channel,
@@ -32,6 +33,7 @@ def register_data_routes(app: FastAPI) -> None:
     def list_runs(
         job_id: Optional[int] = None,
         source_id: Optional[int] = None,
+        idempotency_key: Optional[str] = None,
         limit: int = 50,
         session: Session = Depends(get_session),
         _=Depends(require_permission("workspace:read")),
@@ -41,6 +43,8 @@ def register_data_routes(app: FastAPI) -> None:
             query = query.where(Run.job_id == job_id)
         if source_id is not None:
             query = query.where(Run.source_id == source_id)
+        if idempotency_key:
+            query = query.where(Run.idempotency_key == idempotency_key)
         return {"runs": [run_out(run, session) for run in session.scalars(query)]}
 
     def _export_response(rows: list, columns: list, fmt: str, filename_base: str, payload: Dict[str, Any]) -> Response:
@@ -90,8 +94,11 @@ def register_data_routes(app: FastAPI) -> None:
                 "items_new": run.items_new,
                 "items_selected": run.items_selected,
                 "items_delivered": run.items_delivered,
-                "warnings": json.dumps(run.warnings or [], ensure_ascii=False),
-                "error": run.error,
+                "warnings": json.dumps(
+                    [public_error(w, default="A step could not be completed.") for w in (run.warnings or [])],
+                    ensure_ascii=False,
+                ),
+                "error": public_error(run.error, default=DEFAULT_RUN_ERROR) if run.error else None,
                 "started_at": iso(run.started_at),
                 "finished_at": iso(run.finished_at),
             }

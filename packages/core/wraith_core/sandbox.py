@@ -6,8 +6,10 @@ import ast
 import datetime
 import json
 import math
+import os
 import re
-import time
+import subprocess
+import sys
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urljoin as _urljoin
 
@@ -262,7 +264,8 @@ def compile_python(code: str) -> Any:
     return compile(tree, "<wraith-python-step>", "exec")
 
 
-def run_python_step(code: str, item: Any, inputs: Dict[str, Any]) -> Any:
+def _execute_python_step(code: str, item: Any, inputs: Dict[str, Any]) -> Any:
+    """Execute a validated Python step in the current process (no timeout guard)."""
     compiled = compile_python(code)
     namespace: Dict[str, Any] = {
         "__builtins__": dict(SAFE_BUILTINS),
@@ -271,17 +274,68 @@ def run_python_step(code: str, item: Any, inputs: Dict[str, Any]) -> Any:
         "math": math,
         "datetime": datetime,
     }
-    started = time.monotonic()
     try:
         exec(compiled, namespace, namespace)  # noqa: S102 - AST-validated sandbox
         transform = namespace.get("transform")
         if not callable(transform):
             raise SandboxError("Python step must define transform(item, ctx).")
-        result = transform(item, {"inputs": inputs or {}})
+        return transform(item, {"inputs": inputs or {}})
     except SandboxError:
         raise
     except Exception as exc:
         raise SandboxError(f"{type(exc).__name__}: {exc}") from exc
-    if time.monotonic() - started > MAX_PYTHON_SECONDS:
-        raise SandboxError("Python step exceeded its time limit.")
-    return result
+
+
+def _run_child() -> int:
+    """Subprocess entry point used by :func:`run_python_step`."""
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+        result = _execute_python_step(
+            str(payload.get("code") or ""),
+            payload.get("item"),
+            payload.get("inputs") or {},
+        )
+        response = {"ok": True, "result": result}
+    except SandboxError as exc:
+        response = {"ok": False, "error": str(exc)}
+    except Exception:
+        response = {"ok": False, "error": "Python step failed."}
+    sys.stdout.write(json.dumps(response, ensure_ascii=False, default=str))
+    return 0
+
+
+def run_python_step(code: str, item: Any, inputs: Dict[str, Any]) -> Any:
+    """Run a Python step in an isolated child process with a hard timeout."""
+    compile_python(code)
+    payload = json.dumps(
+        {"code": code, "item": item, "inputs": inputs or {}},
+        ensure_ascii=False,
+        default=str,
+    )
+    core_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = os.environ.copy()
+    pythonpath = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = core_root + (os.pathsep + pythonpath if pythonpath else "")
+    runner = "from wraith_core.sandbox import _run_child; raise SystemExit(_run_child())"
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-c", runner],
+            input=payload,
+            text=True,
+            capture_output=True,
+            timeout=MAX_PYTHON_SECONDS,
+            env=env,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise SandboxError("Python step exceeded its time limit.") from exc
+    if completed.returncode != 0:
+        raise SandboxError("Python step could not be executed.")
+    try:
+        body = json.loads(completed.stdout or "{}")
+    except (TypeError, ValueError) as exc:
+        raise SandboxError("Python step returned an invalid result.") from exc
+    if not isinstance(body, dict) or not body.get("ok"):
+        error = body.get("error") if isinstance(body, dict) else None
+        raise SandboxError(str(error or "Python step failed."))
+    return body.get("result")
