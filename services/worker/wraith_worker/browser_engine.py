@@ -100,9 +100,11 @@ def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
     except EgressError as exc:
         raise ScrapeError(f"No anonymity route available: {exc}") from exc
     if route.kind == "tor":
-        # Give the browser a fresh exit for this run where possible.
+        # Give the browser a fresh exit when Tor's NEWNYM rate limit allows it.
         try:
-            egress.renew_circuit()
+            min_interval = getattr(egress.config.tor, "min_renew_interval", 10.5)
+            if egress.tor.seconds_since_renew >= min_interval:
+                egress.renew_circuit()
         except Exception as exc:
             logger.debug("Tor circuit renewal failed: %s", exc)
     proxy = _browser_proxy(route)
@@ -137,12 +139,21 @@ def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
                     goto_error = None
                     for attempt in range(1, 4):
                         try:
-                            page.goto(
+                            navigation_response = page.goto(
                                 current_url,
                                 wait_until=step.get("wait_until", "domcontentloaded"),
                                 timeout=step.get("timeout_ms", 30000),
                             )
                             goto_error = None
+                            if navigation_response is not None:
+                                try:
+                                    egress.record_external_response(
+                                        route.kind,
+                                        navigation_response.status,
+                                        page.title() or "",
+                                    )
+                                except Exception:
+                                    logger.debug("Could not record browser metrics", exc_info=True)
                             break
                         except Exception as exc:
                             goto_error = exc

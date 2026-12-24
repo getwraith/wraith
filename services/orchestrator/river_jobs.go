@@ -20,6 +20,7 @@ type RunArgs struct {
 	JobID             int64  `json:"job_id,omitempty"`
 	IdempotencyKey    string `json:"idempotency_key,omitempty"`
 	ReprocessExisting bool   `json:"reprocess_existing,omitempty"`
+	ProxySession      string `json:"proxy_session,omitempty"`
 }
 
 func (RunArgs) Kind() string { return "run" }
@@ -84,10 +85,14 @@ func (w *RunWorker) Work(ctx context.Context, job *river.Job[RunArgs]) error {
 	} else {
 		return fmt.Errorf("run job has no source_id or job_id")
 	}
-	_, _, err := w.API.post(ctx, path, map[string]any{
-		"idempotency_key":   job.Args.IdempotencyKey,
+	payload := map[string]any{
+		"idempotency_key":    job.Args.IdempotencyKey,
 		"reprocess_existing": job.Args.ReprocessExisting,
-	})
+	}
+	if job.Args.ProxySession != "" {
+		payload["proxy_session"] = job.Args.ProxySession
+	}
+	_, _, err := w.API.post(ctx, path, payload)
 	if err != nil {
 		return err
 	}
@@ -174,6 +179,7 @@ func (w *RelayWorker) Work(ctx context.Context, _ *river.Job[RelayArgs]) error {
 				JobID:             int64(number(item.Payload["job_id"])),
 				IdempotencyKey:    stringValue(item.Payload["idempotency_key"]),
 				ReprocessExisting: reprocess,
+				ProxySession:      stringValue(item.Payload["proxy_session"]),
 			}
 		case "delivery":
 			eventPayload := map[string]any{}

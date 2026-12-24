@@ -204,10 +204,12 @@ def browser_render(url: str, *, wait_ms: int = 1500, include_html: bool = True, 
             route = egress.select_route()
             if route.kind == "tor":
                 try:
+                    min_interval = getattr(egress.config.tor, "min_renew_interval", 10.5)
                     if attempt == 1:
-                        egress.renew_circuit()
+                        if egress.tor.seconds_since_renew >= min_interval:
+                            egress.renew_circuit()
                     else:
-                        egress.rotate_circuit()
+                        egress.rotate_circuit(min_interval=min_interval)
                 except Exception:
                     logger.debug("Tor circuit renewal failed", exc_info=True)
             proxy = _browser_proxy(route)
@@ -226,11 +228,20 @@ def browser_render(url: str, *, wait_ms: int = 1500, include_html: bool = True, 
                     )
                     page = context.new_page()
                     page.set_default_timeout(25000)
-                    page.goto(target, wait_until="domcontentloaded", timeout=35000)
+                    navigation_response = page.goto(target, wait_until="domcontentloaded", timeout=35000)
                     settle_page(page, wait_ms)
                     html = page.content()
                     final_url = page.url
                     title = page.title()
+                    if navigation_response is not None:
+                        try:
+                            egress.record_external_response(
+                                route.kind,
+                                navigation_response.status,
+                                f"{title} {html[:12000]}",
+                            )
+                        except Exception:
+                            logger.debug("Could not record browser metrics", exc_info=True)
                 finally:
                     browser.close()
             data = {

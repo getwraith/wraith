@@ -29,13 +29,14 @@ export default function SettingsPage() {
   const [newInvite, setNewInvite] = useState<any>(null);
   const [permissionDrafts, setPermissionDrafts] = useState<Record<number, string[]>>({});
   const [proxies, setProxies] = useState<any[]>([]);
+  const [proxySummary, setProxySummary] = useState<any>(null);
   const [tokens, setTokens] = useState<any[]>([]);
   const [audit, setAudit] = useState<any[]>([]);
   const [newToken, setNewToken] = useState("");
   const [tokenLabel, setTokenLabel] = useState("Agent token");
   const [tokenRole, setTokenRole] = useState("");
   const [userForm, setUserForm] = useState({ username: "", display_name: "", password: "", role: "viewer" });
-  const [proxyForm, setProxyForm] = useState({ name: "", protocol: "http", host: "", port: "", username: "", password: "" });
+  const [proxyForm, setProxyForm] = useState({ name: "", protocol: "http", host: "", port: "", username: "", password: "", provider: "", tags: "", country: "", asn: "" });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -53,14 +54,14 @@ export default function SettingsPage() {
     if (s?.role === "admin") {
       const [u, px, a, inv] = await Promise.all([
         api<any>("/api/v1/users").catch(() => ({ users: [] })),
-        api<any>("/api/v1/proxies").catch(() => ({ proxies: [] })),
+        api<any>("/api/v1/proxies").catch(() => ({ proxies: [], summary: null })),
         api<any>("/api/v1/audit?limit=30").catch(() => ({ events: [] })),
         api<any>("/api/v1/invites").catch(() => ({ invites: [] })),
       ]);
       setUsers(u.users || []);
       setInvites(inv.invites || []);
       setPermissionDrafts(Object.fromEntries((u.users || []).map((user: any) => [user.id, user.effective_permissions || []])));
-      setProxies(px.proxies || []); setAudit(a.events || []);
+      setProxies(px.proxies || []); setProxySummary(px.summary || null); setAudit(a.events || []);
     }
   };
 
@@ -253,18 +254,19 @@ export default function SettingsPage() {
               </section>
 
               <section className="panel">
-                <div className="panel-head"><h2>Proxy pool</h2><span className="panel-note">{proxies.length} endpoints</span></div>
-                <p className="muted small">Only add proxies you trust. Wraith ships no free proxy lists. Sources set to <strong>Vetted proxy pool</strong> rotate through enabled endpoints below, fail closed, and never silently fall back to Tor or direct.</p>
+                <div className="panel-head"><h2>Proxy pool</h2><span className="panel-note">{proxies.length} endpoints{proxySummary ? ` · ${proxySummary.healthy} healthy · avg health ${proxySummary.avg_health}` : ""}</span></div>
+                <p className="muted small">Only add vetted proxies you are authorised to use. Wraith ships no free proxy lists and never bundles public/free proxies. Check the provider&apos;s IP provenance/consent, terms, data logging, geography and applicable law before enabling a proxy. Sources set to <strong>Vetted proxy pool</strong> rotate through health-scored endpoints (respecting cool-downs), can filter by provider/tag/country/ASN, fail closed, and never silently fall back to Tor or direct.</p>
                 {proxies.length === 0 ? <p className="muted small">No proxy endpoints configured.</p> : (
                   <table className="table">
-                    <thead><tr><th>Name</th><th>Endpoint</th><th>Status</th><th>Checked</th><th></th></tr></thead>
+                    <thead><tr><th>Name / provider</th><th>Endpoint</th><th>Geo / ASN</th><th>Health</th><th>Status / checked</th><th></th></tr></thead>
                     <tbody>
                       {proxies.map((proxy) => (
                         <tr key={proxy.id}>
-                          <td>{proxy.name}<div className="small muted">{proxy.username ? `${proxy.username}@` : ""}{proxy.protocol}</div></td>
+                          <td>{proxy.name}<div className="small muted">{proxy.provider || "provider not set"}{proxy.tags?.length ? ` · ${proxy.tags.join(", ")}` : ""}</div><div className="small muted">{proxy.username ? `${proxy.username}@` : ""}{proxy.protocol}</div></td>
                           <td className="mono small">{proxy.host}:{proxy.port}</td>
-                          <td><span className={`badge ${proxy.last_status === "ok" ? "green" : proxy.last_status === "error" ? "red" : ""}`}>{proxy.last_status}</span>{proxy.last_latency_ms != null && <span className="small muted"> {proxy.last_latency_ms} ms</span>}{proxy.last_error && <div className="small muted">{proxy.last_error}</div>}</td>
-                          <td className="muted small">{proxy.last_checked_at ? formatDateTime(proxy.last_checked_at) : "—"}</td>
+                          <td className="small">{proxy.country || "—"}<div className="small muted">{proxy.asn || "ASN not set"}</div></td>
+                          <td className="small"><span className={`badge ${proxy.health_score >= 70 ? "green" : proxy.health_score < 30 ? "red" : "amber"}`}>{proxy.health_score}/100</span><div className="small muted">{proxy.success_rate != null ? `${Math.round(proxy.success_rate * 100)}% success` : "no samples"}{proxy.cooldown_active ? " · cooling down" : ""}</div></td>
+                          <td><span className={`badge ${proxy.last_status === "ok" ? "green" : proxy.last_status === "error" ? "red" : ""}`}>{proxy.last_status}</span>{proxy.last_latency_ms != null && <span className="small muted"> {proxy.last_latency_ms} ms</span>}{proxy.last_error && <div className="small muted">{proxy.last_error}</div>}<div className="small muted">{proxy.last_checked_at ? formatDateTime(proxy.last_checked_at) : "never checked"}{proxy.cooldown_until && proxy.cooldown_active ? ` · cooldown until ${formatDateTime(proxy.cooldown_until)}` : ""}</div></td>
                           <td className="row">
                             <button className="btn btn-small" disabled={busy} onClick={() => run(async () => { const r = await api<any>(`/api/v1/proxies/${proxy.id}/test`, { method: "POST" }); if (r.proxy?.last_status !== "ok") throw new Error(r.proxy?.last_error || "Proxy test failed."); }, "Proxy is reachable.")}>Test</button>
                             <button className="btn btn-small" disabled={busy} onClick={() => run(async () => { await api(`/api/v1/proxies/${proxy.id}`, { method: "DELETE" }); }, "Proxy removed.")}>Delete</button>
@@ -276,14 +278,20 @@ export default function SettingsPage() {
                 )}
                 <div className="inline-form">
                   <label>Name<input value={proxyForm.name} onChange={(e) => setProxyForm({ ...proxyForm, name: e.target.value })} placeholder="Vetted EU 1" /></label>
+                  <label>Provider<input value={proxyForm.provider} onChange={(e) => setProxyForm({ ...proxyForm, provider: e.target.value })} placeholder="Bright Data / internal" /></label>
+                  <label>Tags<input value={proxyForm.tags} onChange={(e) => setProxyForm({ ...proxyForm, tags: e.target.value })} placeholder="eu, residential, sticky" /></label>
+                  <label>Country<input value={proxyForm.country} onChange={(e) => setProxyForm({ ...proxyForm, country: e.target.value })} placeholder="DE" maxLength={3} /></label>
+                  <label>ASN<input value={proxyForm.asn} onChange={(e) => setProxyForm({ ...proxyForm, asn: e.target.value })} placeholder="AS3320 Deutsche Telekom" /></label>
                   <label>Protocol<select value={proxyForm.protocol} onChange={(e) => setProxyForm({ ...proxyForm, protocol: e.target.value })}><option value="http">http</option><option value="https">https</option><option value="socks5">socks5</option></select></label>
                   <label>Host<input value={proxyForm.host} onChange={(e) => setProxyForm({ ...proxyForm, host: e.target.value })} placeholder="proxy.example.com" /></label>
                   <label>Port<input type="number" value={proxyForm.port} onChange={(e) => setProxyForm({ ...proxyForm, port: e.target.value })} placeholder="3128" /></label>
                   <label>Username<input value={proxyForm.username} onChange={(e) => setProxyForm({ ...proxyForm, username: e.target.value })} autoComplete="off" /></label>
                   <label>Password<input type="password" value={proxyForm.password} onChange={(e) => setProxyForm({ ...proxyForm, password: e.target.value })} autoComplete="new-password" /></label>
                   <button className="btn primary" disabled={busy || !proxyForm.name || !proxyForm.host || !proxyForm.port} onClick={() => run(async () => {
-                    await api("/api/v1/proxies", { method: "POST", body: JSON.stringify({ ...proxyForm, port: Number(proxyForm.port) }) });
-                    setProxyForm({ name: "", protocol: "http", host: "", port: "", username: "", password: "" });
+                    const tags = proxyForm.tags.split(",").map((tag) => tag.trim()).filter(Boolean);
+                    const { tags: _tags, ...rest } = proxyForm;
+                    await api("/api/v1/proxies", { method: "POST", body: JSON.stringify({ ...rest, tags, port: Number(proxyForm.port) }) });
+                    setProxyForm({ name: "", protocol: "http", host: "", port: "", username: "", password: "", provider: "", tags: "", country: "", asn: "" });
                   }, "Proxy endpoint added.")}>Add proxy</button>
                 </div>
               </section>

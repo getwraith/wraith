@@ -37,6 +37,66 @@ from wraith_core.workflow import load_workflow, run_workflow
 logger = logging.getLogger(__name__)
 
 
+_EGRESS_COUNTERS = ("requests", "failures", "blocked", "challenges", "tor_renews")
+_EGRESS_ROUTES = ("by_route", "blocked_by_route", "challenges_by_route")
+
+
+def _metrics_snapshot(client) -> Dict[str, Any]:
+    if client is None or not hasattr(client, "metrics"):
+        return {}
+    try:
+        return client.metrics()
+    except Exception:
+        return {}
+
+
+def _metrics_delta(before: Dict[str, Any], after: Dict[str, Any]) -> Dict[str, Any]:
+    if not after:
+        return {}
+    if not before:
+        return after
+    delta: Dict[str, Any] = {
+        key: max(0, int(after.get(key) or 0) - int(before.get(key) or 0))
+        for key in _EGRESS_COUNTERS
+    }
+    for key in _EGRESS_ROUTES:
+        current = after.get(key) or {}
+        previous = before.get(key) or {}
+        delta[key] = {
+            name: max(0, int(value or 0) - int(previous.get(name) or 0))
+            for name, value in current.items()
+        }
+    current_status = after.get("status_counts") or {}
+    previous_status = before.get("status_counts") or {}
+    delta["status_counts"] = {
+        code: max(0, int(count or 0) - int(previous_status.get(code) or 0))
+        for code, count in current_status.items()
+    }
+    requests = delta["requests"]
+    delta["block_rate"] = round(delta["blocked"] / requests, 3) if requests else 0.0
+    delta["challenge_rate"] = round(delta["challenges"] / requests, 3) if requests else 0.0
+    return delta
+
+
+def _total_metrics(per_source: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    totals: Dict[str, Any] = {key: 0 for key in _EGRESS_COUNTERS}
+    for key in _EGRESS_ROUTES:
+        totals[key] = {"tor": 0, "proxy": 0, "direct": 0}
+    totals["status_counts"] = {}
+    for metrics in per_source.values():
+        for key in _EGRESS_COUNTERS:
+            totals[key] += int(metrics.get(key) or 0)
+        for key in _EGRESS_ROUTES:
+            for name, value in (metrics.get(key) or {}).items():
+                totals[key][name] = int(totals[key].get(name, 0)) + int(value or 0)
+        for code, count in (metrics.get("status_counts") or {}).items():
+            totals["status_counts"][code] = int(totals["status_counts"].get(code, 0)) + int(count or 0)
+    requests = totals["requests"]
+    totals["block_rate"] = round(totals["blocked"] / requests, 3) if requests else 0.0
+    totals["challenge_rate"] = round(totals["challenges"] / requests, 3) if requests else 0.0
+    return totals
+
+
 def _insert_run(session: Session, run: Run) -> Run:
     """Insert a run once; concurrent duplicate idempotency keys return the winner."""
     try:
@@ -188,9 +248,12 @@ def execute_source(
     run = _insert_run(session, new_run)
     if run is not new_run:
         return run
+    client = egress
     try:
         recipe = _recipe_data(source)
-        result = run_site(_site_dict(source, recipe), egress=egress or resolve_source_egress(session, source))
+        if client is None:
+            client = resolve_source_egress(session, source)
+        result = run_site(_site_dict(source, recipe), egress=client)
         items = _documents_to_items(result.items, source.name)
         # A sample refresh is a preview cache, not a production run: do not mark
         # these URLs as already collected or the first job run would see nothing.
@@ -233,6 +296,9 @@ def execute_source(
                 error=run.error,
             )
         )
+    metrics = _metrics_snapshot(client)
+    if metrics:
+        run.egress_metrics = metrics
     session.commit()
     session.refresh(run)
     return run
@@ -255,10 +321,14 @@ def execute_job(
     idempotency_key: Optional[str] = None,
     egress=None,
     reprocess_existing: bool = False,
+    proxy_session: Optional[str] = None,
 ) -> Run:
     job = session.get(Job, job_id)
     if job is None:
         raise ValueError(f"Job {job_id} not found.")
+    proxy_session = str(proxy_session or getattr(job, "proxy_session", None) or "rotate").lower()
+    if proxy_session not in ("rotate", "sticky"):
+        raise ValueError("proxy_session must be rotate or sticky.")
     if idempotency_key:
         existing = session.scalar(select(Run).where(Run.idempotency_key == idempotency_key))
         if existing is not None:
@@ -283,6 +353,8 @@ def execute_job(
     ok_sources = 0
     found = 0
     new = 0
+    sticky_clients: Dict[str, Any] = {}
+    per_source_metrics: Dict[str, Dict[str, Any]] = {}
     try:
         for source in sources:
             session.refresh(run)
@@ -292,10 +364,30 @@ def execute_job(
                 return run
             source_id = source.id
             source_name = source.name
+            source_mode = (getattr(source, "egress_mode", None) or "tor").lower()
+            client = egress
+            before_metrics = _metrics_snapshot(client)
             try:
                 with session.begin_nested():
                     recipe = _recipe_data(source)
-                    result = run_site(_site_dict(source, recipe), egress=egress or resolve_source_egress(session, source))
+                    if client is None:
+                        scope = f"job:{job.id}:source:{source.id}"
+                        if proxy_session == "sticky" and source_mode == "proxies":
+                            key = getattr(source, "proxy_selector", "") or ""
+                            client = sticky_clients.get(key)
+                            if client is None:
+                                client = resolve_source_egress(
+                                    session, source, sticky=True, isolation_scope=scope
+                                )
+                                sticky_clients[key] = client
+                        else:
+                            client = resolve_source_egress(
+                                session,
+                                source,
+                                sticky=False,
+                                isolation_scope=scope,
+                            )
+                    result = run_site(_site_dict(source, recipe), egress=client)
                     items = _unique_items(_documents_to_items(result.items, source_name))
                     new_count, new_items = _save_items(session, source_id, run.id, items)
                     session.add(
@@ -331,7 +423,18 @@ def execute_job(
                     if existing:
                         all_items.extend(existing)
                         warnings.append(f"{source_name}: using {len(existing)} existing job items after source failure")
+            finally:
+                after_metrics = _metrics_snapshot(client)
+                if after_metrics:
+                    per_source_metrics[str(source_id)] = _metrics_delta(
+                        before_metrics, after_metrics
+                    )
         session.refresh(run)
+        if per_source_metrics:
+            run.egress_metrics = {
+                "per_source": per_source_metrics,
+                "totals": _total_metrics(per_source_metrics),
+            }
         if run.status == "cancelled":
             run.finished_at = run.finished_at or utcnow()
             session.commit()

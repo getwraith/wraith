@@ -9,15 +9,16 @@ Wraith has a small, explicit data model. Understanding it makes two questions ea
 
 | Entity | Owns | Related to |
 |---|---|---|
-| **Source** | Name, base URL, engine (`http`/`browser`), schedule, enabled flag, recipe YAML | Has many revisions, sample snapshots, items and runs; belongs to many jobs via `job_sources` |
+| **Source** | Name, base URL, engine (`http`/`browser`), egress mode (`tor`/`proxies`/`direct`), optional proxy selector, schedule, enabled flag, recipe YAML | Has many revisions, sample snapshots, items and runs; belongs to many jobs via `job_sources` |
 | **SourceRevision** | Versioned copy of the recipe, note, author, timestamp | Belongs to one source |
 | **SampleSnapshot** | Cached last-run sample (up to 50 items), notices/warnings, capture time | Belongs to one source; used for workflow previews |
 | **Item** | One collected record: URL, title, content, published date, custom fields, fetch time | Belongs to one source; created by one run (`run_id`) |
-| **Job** | Name, schedule, workflow YAML, dispatch mode, enabled flag | Selects sources (`job_sources`) and channels (`job_channels`); has many revisions and runs |
+| **Job** | Name, schedule, workflow YAML, dispatch mode, proxy session (`rotate`/`sticky`), enabled flag | Selects sources (`job_sources`) and channels (`job_channels`); has many revisions and runs |
 | **JobRevision** | Versioned workflow YAML, note, author, timestamp | Belongs to one job |
-| **Run** | One execution of a job or source refresh: status, counts, step stats, selected results, warnings, error, timing | Belongs to one job and/or source; creates items and deliveries |
+| **Run** | One execution of a job or source refresh: status, counts, step stats, egress metrics (requests, block/challenge rates), selected results, warnings, error, timing | Belongs to one job and/or source; creates items and deliveries |
 | **Channel** | Delivery destination: name, type (`webhook`/`slack`/`discord`), encrypted URL and signing secret, mode (`digest`/`per_item`), enabled flag, last delivery/test health and error | Used by many jobs via `job_channels`; receives deliveries |
 | **Delivery** | One delivery record: status, HTTP status, item count, attempts, bytes sent, duration, sanitized error, stable delivery key, timestamps | Belongs to one channel, job and run |
+| **ProxyEndpoint** | Operator-supplied vetted proxy: protocol, host/port, encrypted credentials, provider/tags/country/ASN, enabled flag, health score/counters and cool-down | Used by sources with `egress_mode: proxies`; filterable by per-source `proxy_selector` |
 | **OutboxEvent** | Internal work queue for scheduled runs and deliveries (not exposed as a product entity) | Produced by job/source runs; consumed by the orchestrator |
 
 ## Relations

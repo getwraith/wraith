@@ -1,4 +1,4 @@
-SocksPort 127.0.0.1:9050
+SocksPort 127.0.0.1:9050 IsolateSOCKSAuth
 ControlPort 127.0.0.1:9051
 MaxCircuitDirtiness 120
 NewCircuitPeriod 60

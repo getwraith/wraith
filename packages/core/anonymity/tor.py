@@ -6,6 +6,7 @@ external dependency beyond the standard library so the container stays small.
 """
 
 import binascii
+import hashlib
 import logging
 import os
 import socket
@@ -33,6 +34,23 @@ def parse_socks_endpoint(url: str) -> tuple:
     if not host:
         return value, 9050
     return host, int(port)
+
+
+def isolated_socks_url(socks_url: str, isolation_key: str) -> str:
+    """Add a deterministic SOCKS username token for Tor stream isolation.
+
+    Tor with ``IsolateSOCKSAuth`` maps distinct SOCKS credentials to distinct
+    circuits. The token is hashed so source/job names never reach Tor logs.
+    """
+    if not isolation_key:
+        return socks_url
+    scheme, sep, rest = socks_url.partition("://")
+    if not sep:
+        scheme, rest = "socks5h", socks_url
+    # Drop any existing credentials before adding the isolation token.
+    rest = rest.rsplit("@", 1)[-1]
+    token = hashlib.sha256(isolation_key.encode("utf-8")).hexdigest()[:16]
+    return f"{scheme}://wraith-{token}:x@{rest}"
 
 
 class TorController:

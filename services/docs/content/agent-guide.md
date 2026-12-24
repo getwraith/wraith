@@ -74,22 +74,22 @@ fields, a previewed workflow and a job whose latest run is `success` (or
 | `probe_recipe` | `url`, `recipe`, `engine="http"`, `egress_mode="tor"` | run a recipe without saving; returns count, route, warnings and sample items |
 | `inspect_dom` | `url`, `selector`, `render=false`, `wait_ms=1500`, `egress_mode="tor"` | matching DOM elements (tag, classes, id, text, HTML) |
 | `validate_recipe` | `recipe` (YAML or JSON string) | `{ok, errors, recipe}` |
-| `create_source` | `name`, `base_url`, `recipe`, `engine="http"`, `egress_mode` (required: `tor`, `proxies` or `direct`), `interval_minutes=0`, `enabled=true` | created source; ask the operator for per-source access mode first if not stated in their request |
-| `update_source` | `source_id` + optional names/recipe/engine/schedule | revision created when recipe changes |
+| `create_source` | `name`, `base_url`, `recipe`, `engine="http"`, `egress_mode` (required: `tor`, `proxies` or `direct`), `proxy_selector=""` (optional provider/tag/country/ASN/name filter for proxies), `interval_minutes=0`, `enabled=true` | created source; ask the operator for per-source access mode first if not stated in their request |
+| `update_source` | `source_id` + optional names/recipe/engine/schedule/proxy_selector | revision created when recipe changes |
 | `delete_source` | `source_id` | destructive; explicit operator request only |
 | `refresh_sample` | `source_id` | runs source once, stores a sample up to 50 items; returns count/items; `extract.max_items` caps at 200 for HTML/browser and 500 for JSON/sitemap |
 | `validate_workflow` | `workflow` | `{ok, errors}` |
 | `preview_workflow` | `workflow`, `source_ids`, `inputs={}`, `sample_limit=100` | per-step counts/samples, final items metadata; evaluates full sample content and warns when `sample_limit` truncates sampled items |
 | `list_jobs` | none | jobs with sources/channels/latest run |
 | `get_job` | `job_id` | job, revisions, runs |
-| `create_job` | `name`, `source_ids`, `workflow`, `description`, `channel_ids`, `dispatch_mode`, `interval_minutes`, `enabled` | created job |
-| `update_job` | `job_id` + optional fields | revision created when workflow changes |
+| `create_job` | `name`, `source_ids`, `workflow`, `description`, `channel_ids`, `dispatch_mode`, `proxy_session="rotate"` (`rotate` per request or `sticky` one proxy per job run), `interval_minutes`, `enabled` | created job |
+| `update_job` | `job_id` + optional fields including `proxy_session` | revision created when workflow changes |
 | `delete_job` | `job_id` | destructive; explicit operator request only |
 | `preview_job` | `job_id`, `workflow=""`, `inputs={}` | preview against job source samples with sample freshness/timestamps and truncation warnings |
-| `run_job` | `job_id`, `wait=false`, `timeout=120`, `reprocess_existing=true` | queues a manual run; default evaluates all current job items including already-stored ones; with `wait=true` polls to completion; otherwise poll `list_runs`/`get_run` |
+| `run_job` | `job_id`, `wait=false`, `timeout=120`, `reprocess_existing=true`, `proxy_session=None` (optional per-run `rotate`/`sticky` override) | queues a manual run; default evaluates all current job items including already-stored ones; with `wait=true` polls to completion; otherwise poll `list_runs`/`get_run` |
 | `wait_for_run` | `run_id`, `timeout=120` | poll a run until success/partial/error/cancelled or timeout |
 | `list_runs` | optional `job_id`, `source_id`, `limit=20` | run summaries |
-| `get_run` | `run_id` | run details, per-source outcomes, step stats and workflow-selected items |
+| `get_run` | `run_id` | run details, per-source outcomes, step stats, `egress_metrics` (requests, block/challenge rates, status counts) and workflow-selected items |
 | `list_job_results` | `job_id`, `limit=50` | latest run's selected results with full field values |
 | `export_job_results` | `job_id`, `format="csv"` | latest run's selected results as CSV or JSON text |
 | `list_items` | optional `job_id`, `source_id`, `limit=50` | stored items with titles, content, URLs and field values |

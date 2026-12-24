@@ -372,19 +372,24 @@ recommended path; stdio is for local-only setups.
    Before creating a source, ask the operator which access mode that source
    should use (**Tor**, **proxy pool**, or **direct**) unless they already
    stated it in their request; agents must pass `egress_mode` explicitly and
-   must not assume Tor or silently switch modes.
+   must not assume Tor or silently switch modes. For `proxies`, optionally pass
+   `proxy_selector` (provider, tag, country, ASN or proxy name) to select a
+   subset of the vetted pool.
 5. `refresh_sample` — run the source once and store a sample snapshot for previews.
 6. `validate_workflow` → `preview_workflow` / `preview_job` — shape the workflow
    with per-step counts against samples; previews evaluate full sample content
    and include sample timestamps plus truncation warnings when `sample_limit`
    omits sampled items.
 7. `create_job` / `update_job` → `run_job` (optionally `wait=true`;
-   `reprocess_existing=true` by default for manual runs) / `wait_for_run` →
+   `reprocess_existing=true` by default for manual runs; `proxy_session=rotate`
+   per request or `sticky` one proxy per job run, overridable per run) /
+   `wait_for_run` →
    `list_runs` / `get_run` → `list_job_results` / `export_job_results` — run and
    verify; manual reruns and workflow revisions evaluate existing job items,
    while scheduled runs remain incremental. `get_run` and `list_job_results`
-   include the workflow-selected items with full field values, and job pages
-   expose retry/cancel history in the UI.
+   include the workflow-selected items with full field values and run
+   `egress_metrics` (requests, block/challenge rates, status counts), and job
+   pages expose retry/cancel history in the UI.
 8. `list_items` — inspect stored items with full titles, content and field values.
 9. `list_channels`, `create_channel`, `update_channel`, `test_channel`,
    `rotate_channel_secret`, `queue_status`, `list_deliveries`,
