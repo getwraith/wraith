@@ -94,3 +94,73 @@ def test_delivery_error_masks_webhook_secret_url(db):
     stored = db.query(Delivery).one()
     assert stored.status == "error"
     assert "/x" not in (stored.error or "")
+
+
+def test_webhook_delivery_is_signed_and_records_health_and_metrics(db):
+    from wraith_core.channels import verify_webhook_signature
+
+    event = _event(db, "delivery-signed")
+    channel = db.get(Channel, event["channel_id"])
+    signing_secret = "whsec_test_secret"
+    channel.signing_secret_enc = encrypt_secret(signing_secret, "secret")
+    db.commit()
+    egress = FakeEgress([200])
+    result = deliver_event(db, event, secret="secret", egress=egress)
+    assert result["ok"] is True
+    url, kwargs = egress.posts[0]
+    assert kwargs["data"].startswith(b'{"event": "job.items"')
+    headers = kwargs["headers"]
+    assert headers["X-Wraith-Delivery"] == "delivery-signed"
+    assert headers["X-Wraith-Event"] == "job.items"
+    assert verify_webhook_signature(signing_secret, headers, kwargs["data"])
+    db.refresh(channel)
+    assert channel.last_status == "ok" and channel.last_error is None
+    assert channel.last_delivery_at is not None and channel.last_success_at is not None
+    delivery = db.query(Delivery).one()
+    assert delivery.attempts == 1
+    assert delivery.bytes_sent == len(kwargs["data"])
+    assert delivery.duration_ms is not None and delivery.duration_ms >= 0
+    assert delivery.updated_at is not None
+
+
+def test_disabled_channel_is_skipped_without_request(db):
+    event = _event(db, "delivery-disabled")
+    channel = db.get(Channel, event["channel_id"])
+    channel.enabled = False
+    db.commit()
+    egress = FakeEgress([200])
+    result = deliver_event(db, event, secret="secret", egress=egress)
+    assert result["status"] == "skipped" and result["items"] == 0
+    assert egress.posts == []
+    delivery = db.query(Delivery).one()
+    assert delivery.status == "skipped"
+    assert db.get(Run, event["run_id"]).items_delivered == 0
+
+
+def test_deliver_test_signs_webhook_and_updates_test_health(db):
+    from wraith_core.channels import verify_webhook_signature
+    from wraith_worker.delivery import deliver_test
+
+    secret = "another-signing-secret"
+    channel = Channel(
+        name="Hook",
+        type="webhook",
+        url_enc=encrypt_secret("https://hook.example/test", "secret"),
+        signing_secret_enc=encrypt_secret(secret, "secret"),
+        mode="digest",
+    )
+    db.add(channel)
+    db.commit()
+    egress = FakeEgress([204])
+    result = deliver_test(db, channel.id, secret="secret", egress=egress)
+    assert result["ok"] is True and result["http_status"] == 204
+    _, kwargs = egress.posts[0]
+    assert verify_webhook_signature(secret, kwargs["headers"], kwargs["data"])
+    assert b'"event": "job.test"' in kwargs["data"] or b'"event":"job.test"' in kwargs["data"]
+    db.refresh(channel)
+    assert channel.last_test_ok is True and channel.last_test_at is not None
+
+    failed = deliver_test(db, channel.id, secret="secret", egress=FakeEgress([503]))
+    assert failed["ok"] is False
+    db.refresh(channel)
+    assert channel.last_test_ok is False

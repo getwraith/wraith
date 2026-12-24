@@ -10,7 +10,7 @@ const sidebars = {
     {
       type: "category",
       label: "Using Wraith",
-      items: ["extracting-fields", "workflow-language", "entities"],
+      items: ["extracting-fields", "workflow-language", "delivery", "entities"],
     },
     {
       type: "category",

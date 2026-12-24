@@ -348,14 +348,65 @@ def list_items(job_id: Optional[int] = None, source_id: Optional[int] = None, li
 
 @_safe_tool
 def list_channels() -> str:
-    """List delivery channels with masked URLs."""
+    """List delivery channels with masked destination URLs, health and last test/delivery status."""
     return _json(_api().get("/api/v1/channels"))
 
 
 @_safe_tool
 def create_channel(name: str, url: str, type: str = "webhook", mode: str = "digest", enabled: bool = True) -> str:
-    """Create a delivery channel (Slack, Discord or generic webhook)."""
+    """Create a delivery channel (Slack, Discord or generic webhook). Generic webhooks return a signing secret once."""
     return _json(_api().post("/api/v1/channels", {"name": name, "url": url, "type": type, "mode": mode, "enabled": enabled}))
+
+
+@_safe_tool
+def update_channel(
+    channel_id: int,
+    name: Optional[str] = None,
+    url: Optional[str] = None,
+    type: Optional[str] = None,
+    mode: Optional[str] = None,
+    enabled: Optional[bool] = None,
+) -> str:
+    """Update a saved channel; omitted fields keep their values. A changed URL must be a valid HTTPS destination."""
+    payload = {key: value for key, value in {
+        "name": name, "url": url, "type": type, "mode": mode, "enabled": enabled,
+    }.items() if value is not None}
+    return _json(_api().patch(f"/api/v1/channels/{channel_id}", payload))
+
+
+@_safe_tool
+def test_channel(channel_id: int) -> str:
+    """Send a one-off test message to a channel and report status, HTTP code, timing and error."""
+    return _json(_api().post(f"/api/v1/channels/{channel_id}/test", {}))
+
+
+@_safe_tool
+def rotate_channel_secret(channel_id: int) -> str:
+    """Rotate the signing secret for a generic webhook channel and return the new secret once."""
+    return _json(_api().post(f"/api/v1/channels/{channel_id}/rotate-secret", {}))
+
+
+@_safe_tool
+def delete_channel(channel_id: int) -> str:
+    """Delete a delivery channel. Only call when the operator explicitly asks."""
+    return _json(_api().delete(f"/api/v1/channels/{channel_id}"))
+
+
+@_safe_tool
+def list_deliveries(limit: int = 50, channel_id: Optional[int] = None, job_id: Optional[int] = None) -> str:
+    """List recent delivery attempts with channel/job names, HTTP status, attempts, bytes, duration and errors."""
+    params = [f"limit={max(1, min(limit, 200))}"]
+    if channel_id is not None:
+        params.append(f"channel_id={channel_id}")
+    if job_id is not None:
+        params.append(f"job_id={job_id}")
+    return _json(_api().get("/api/v1/deliveries?" + "&".join(params)))
+
+
+@_safe_tool
+def retry_delivery(delivery_id: int) -> str:
+    """Requeue a failed or skipped job delivery."""
+    return _json(_api().post(f"/api/v1/deliveries/{delivery_id}/retry", {}))
 
 
 @_safe_tool

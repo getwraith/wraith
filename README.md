@@ -50,48 +50,79 @@ Caddy (optional TLS edge) and a Go scheduler/delivery worker.
 
 ## Quick start
 
+Wraith runs as a self-hosted Docker stack. To **use it**, you do not need to
+clone this repository — pull the published images and run them locally or host
+them with the bundled TLS edge.
+
 Requirements: Docker with Compose v2, outbound network for Tor, and an MCP
-client (Claude Code/Desktop, Codex CLI, OpenCode, Mistral Vibe, Cursor, VS Code
+client (OpenCode, Claude Code/Desktop, Codex CLI, Mistral Vibe, Cursor, VS Code
 Copilot, Gemini CLI, Windsurf or another Streamable HTTP client).
 
-```bash
-cp .env.example .env
-```
-
-Set at least these in `.env`:
+### Run locally from published images
 
 ```bash
-ADMIN_PASSWORD=...
-SESSION_SECRET=...            # long random string
-WRAITH_INTERNAL_TOKEN=...     # long random string shared by services
-POSTGRES_PASSWORD=...         # long random database password
-TOR_CONTROL_PASSWORD=...      # Tor control password
-```
-
-Start the stack:
-
-```bash
-# local / loopback only
-docker compose up -d --build
+mkdir wraith && cd wraith
+curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/compose.release.yaml -o compose.yaml
+curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/.env.example -o .env
+# Edit .env and set unique local values for at least:
+# ADMIN_PASSWORD, SESSION_SECRET, WRAITH_INTERNAL_TOKEN, POSTGRES_PASSWORD, TOR_CONTROL_PASSWORD
+docker compose up -d
 ```
 
 Open [http://localhost:3000](http://localhost:3000) and sign in with
 `ADMIN_USERNAME` / `ADMIN_PASSWORD`. Documentation is served at
-[http://localhost:3001/docs/](http://localhost:3001/docs/).
+[http://localhost:3001/docs/](http://localhost:3001/docs/). Pin a release with
+`WRAITH_VERSION=app-v0.0.3` in `.env` or let Compose use `latest`.
 
-For online hosting use the bundled TLS profile (Caddy on 80/443 with automatic
-HTTPS for `WRAITH_DOMAIN`):
+### Install the CLI and connect an agent
 
 ```bash
-# .env
+npm install -g @getwraith/cli
+wraith setup --client opencode
+wraith status
+```
+
+`wraith setup` signs in, creates a personal MCP token, and writes the MCP
+configuration for your client (`--client auto` detects an installed client).
+OAuth-capable MCP clients can instead connect with just the endpoint URL and
+sign in through Wraith, including SSO. The **Connect** page in the web app also
+has copyable setup for every supported client.
+
+### Host online
+
+Use the same `compose.release.yaml` with the bundled TLS profile (Caddy on
+80/443 with automatic HTTPS for `WRAITH_DOMAIN`):
+
+```bash
+# Add to .env
 WRAITH_DOMAIN=wraith.example.com
+WRAITH_PUBLIC_URL=https://wraith.example.com
 WRAITH_MCP_PUBLIC_URL=https://wraith.example.com/mcp
 WRAITH_MCP_REQUIRE_HTTPS=1
 COOKIE_SECURE=1
 WRAITH_BIND_ADDRESS=127.0.0.1
 
-docker compose --profile tls up -d --build
+docker compose --profile tls up -d
 ```
+
+Images are published to GHCR for each `app-v*` release
+(`ghcr.io/getwraith/wraith-api`, `wraith-mcp`, `wraith-web`, `wraith-docs`,
+`wraith-orchestrator`, `wraith-postgres`, `wraith-tor`, `wraith-caddy`).
+
+### Contributors: clone and build
+
+For development, clone the repository and run the stack from source:
+
+```bash
+git clone https://github.com/getwraith/wraith.git
+cd wraith
+cp .env.example .env
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+docker compose up -d --build
+```
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the checks to run before opening a
+pull request.
 
 ## Connect your agent
 
@@ -175,7 +206,7 @@ minted tokens for JSON clients.
 - **Sources** — recipes, schedules, per-source network egress badges and route checks, sample outputs. Agents ask which access mode to use (Tor, proxy pool, or direct) for each source when the request does not already specify it.
 - **Jobs** — workflows, manual runs (reprocessing existing job items by default; scheduled runs stay incremental), previews with full sample content and timestamps, a results timeline graph in the job header, run history with selected results and CSV/JSON export, retry/cancel controls, delivery channels, revisions.
 - **Results** (with **Runs** tab) — results grouped by job with per-job detail pages: an interactive table (search, source filter, sortable columns, pagination, expandable rows) plus CSV/JSON export.
-- **Delivery** — webhook/Slack/Discord destinations and delivery log.
+- **Delivery** — HTTPS-only webhook/Slack/Discord destinations with encrypted URLs, one-time HMAC signing secrets, test/pause/rotate/edit/delete controls, per-channel health, and a filterable delivery log with attempts, payload size, duration, sanitized errors and manual retry. See [Channels & delivery](services/docs/content/delivery.md).
 - **Settings** — account, personal MCP tokens, team users with roles and per-user permissions, proxy pool, audit log.
 
 Per-source egress options: **Tor** (default, anonymous, fails closed),
@@ -201,6 +232,7 @@ Start at [`services/docs/content/index.md`](services/docs/content/index.md):
 - [Team, SSO and access](services/docs/content/team-and-access.md) — roles, OIDC SSO, tokens, egress, proxy pool
 - [Recipes & fields](services/docs/content/extracting-fields.md)
 - [Workflows & jobs](services/docs/content/workflow-language.md)
+- [Channels & delivery](services/docs/content/delivery.md) — signed webhooks, Slack/Discord, verification and retries
 - [Data model](services/docs/content/entities.md)
 - [Agent reference](services/docs/content/agent-guide.md)
 - [Architecture](services/docs/content/architecture.md) — Mermaid service, run-flow and ER diagrams

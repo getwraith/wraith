@@ -12,7 +12,9 @@ from fastapi import Depends, FastAPI, HTTPException, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from wraith_core.items import Item
 from wraith_core.models import (
+    Channel,
     Delivery,
     ItemModel,
     Job,
@@ -355,32 +357,100 @@ def register_data_routes(app: FastAPI) -> None:
     def list_deliveries(
         job_id: Optional[int] = None,
         channel_id: Optional[int] = None,
+        status: Optional[str] = None,
         limit: int = 50,
         session: Session = Depends(get_session),
         _=Depends(require_permission("workspace:read")),
     ):
-        query = select(Delivery).order_by(Delivery.id.desc()).limit(max(1, min(limit, 200)))
+        query = (
+            select(Delivery, Channel.name, Job.name)
+            .outerjoin(Channel, Delivery.channel_id == Channel.id)
+            .outerjoin(Job, Delivery.job_id == Job.id)
+            .order_by(Delivery.id.desc())
+            .limit(max(1, min(limit, 200)))
+        )
         if job_id is not None:
             query = query.where(Delivery.job_id == job_id)
         if channel_id is not None:
             query = query.where(Delivery.channel_id == channel_id)
+        if status:
+            query = query.where(Delivery.status == status)
         return {
             "deliveries": [
                 {
                     "id": row.id,
                     "channel_id": row.channel_id,
+                    "channel_name": channel_name,
                     "job_id": row.job_id,
+                    "job_name": job_name,
                     "run_id": row.run_id,
                     "status": row.status,
                     "http_status": row.http_status,
                     "items": row.items,
+                    "attempts": int(row.attempts or 0),
+                    "duration_ms": row.duration_ms,
+                    "bytes_sent": row.bytes_sent,
                     "error": row.error,
                     "delivery_key": row.delivery_key,
                     "created_at": iso(row.created_at),
+                    "updated_at": iso(row.updated_at),
                 }
-                for row in session.scalars(query)
+                for row, channel_name, job_name in session.execute(query).all()
             ]
         }
+
+    @app.post("/api/v1/deliveries/{delivery_id}/retry")
+    def retry_delivery(
+        delivery_id: int,
+        session: Session = Depends(get_session),
+        actor=Depends(require_permission("channels:write", csrf=True)),
+    ):
+        delivery = session.get(Delivery, delivery_id)
+        if delivery is None:
+            raise HTTPException(status_code=404, detail="Delivery not found.")
+        if delivery.status == "ok":
+            raise HTTPException(status_code=409, detail="This delivery already succeeded.")
+        if not delivery.job_id or not delivery.run_id:
+            raise HTTPException(status_code=400, detail="Only job deliveries can be retried.")
+        job = session.get(Job, delivery.job_id)
+        run = session.get(Run, delivery.run_id)
+        channel = session.get(Channel, delivery.channel_id)
+        if job is None or run is None or channel is None:
+            raise HTTPException(status_code=400, detail="The related job, run or channel no longer exists.")
+        items = [
+            Item.from_mapping(raw).to_delivery()
+            for raw in (run.selected_items or [])
+            if isinstance(raw, dict)
+        ]
+        delivery_key = delivery.delivery_key or (
+            f"job:{job.id}:run:{run.id}:channel:{channel.id}:retry:{secrets.token_hex(4)}"
+        )
+        delivery.delivery_key = delivery_key
+        delivery.status = "pending"
+        delivery.error = "Retry queued."
+        delivery.updated_at = utcnow()
+        event = OutboxEvent(
+            topic="delivery",
+            payload={
+                "channel_id": channel.id,
+                "job_id": job.id,
+                "run_id": run.id,
+                "delivery_key": delivery_key,
+                "mode": job.dispatch_mode,
+                "payload": {
+                    "event": "job.items",
+                    "source": "wraith",
+                    "job": {"id": job.id, "name": job.name},
+                    "run_id": run.id,
+                    "items": items,
+                },
+            },
+        )
+        session.add(event)
+        record_audit(session, actor, "delivery.retry", "delivery", delivery.id, {"channel_id": channel.id, "job_id": job.id})
+        session.commit()
+        session.refresh(event)
+        return {"ok": True, "outbox_id": event.id, "delivery_id": delivery.id, "status": "pending"}
 
     @app.get("/api/v1/queue/stats")
     def queue_stats(session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):

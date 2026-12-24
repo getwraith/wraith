@@ -75,6 +75,14 @@ class ChannelIn(BaseModel):
     enabled: bool = True
 
 
+class ChannelPatch(BaseModel):
+    name: Optional[str] = None
+    type: Optional[str] = None
+    url: Optional[str] = None
+    mode: Optional[str] = None
+    enabled: Optional[bool] = None
+
+
 class UserIn(BaseModel):
     username: str
     password: str
