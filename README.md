@@ -7,6 +7,8 @@
 <p align="center">Self-hosted, MCP-first web collection without a trace.</p>
 
 <p align="center">
+  <a href="https://getwraith.github.io/wraith-website/"><img src="https://img.shields.io/badge/Website-getwraith.github.io-3ed9c6?labelColor=0a1114" alt="Wraith website"></a>
+  <a href="https://getwraith.github.io/wraith-website/docs/"><img src="https://img.shields.io/badge/Docs-getwraith.github.io-3ed9c6?labelColor=0a1114" alt="Wraith docs"></a>
   <a href="https://github.com/getwraith/wraith/actions/workflows/ci.yml"><img src="https://github.com/getwraith/wraith/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/getwraith/wraith/releases"><img src="https://github.com/getwraith/wraith/actions/workflows/app-release.yml/badge.svg" alt="App release"></a>
   <a href="https://www.npmjs.com/package/@getwraith/cli"><img src="https://img.shields.io/npm/v/@getwraith/cli?label=cli" alt="@getwraith/cli"></a>
@@ -91,7 +93,7 @@ docker run -d --name wraith -p 8080:8080 -v wraith-data:/data \
 
 Open **http://localhost:8080** and the setup wizard will help you create your
 workspace, the first admin account and any initial team invitations. No browser
-or scripting the first run? The [setup guide](services/docs/content/setup.md#headless-setup-http-api)
+or scripting the first run? The [setup guide](https://getwraith.github.io/wraith-website/docs/setup/#headless-setup-http-api)
 documents the same flow over HTTP.
 
 If port 8080 is already in use, publish another host port and set
@@ -148,18 +150,20 @@ docker run -d --name wraith -p 127.0.0.1:8080:8080 -v wraith-data:/data \
 
 Add your `OIDC_*` variables to enable SSO. If you'd rather run separate services
 behind the bundled Caddy TLS edge, `compose.release.yaml` and `.env.example` are
-ready for that — see the [Quick start guide](services/docs/content/index.md#quick-start).
+ready for that — see the [Quick start guide](https://getwraith.github.io/wraith-website/docs/#quick-start).
 
 ## Documentation
 
-- [First-time setup](services/docs/content/setup.md) — wizard, invites, SSO on first login, ownership handover
-- [Connect an agent](services/docs/content/mcp.md) — MCP clients, OAuth/SSO and tokens
-- [Team, SSO and access](services/docs/content/team-and-access.md) — roles, per-user permissions, groups and egress
-- [Recipes and fields](services/docs/content/extracting-fields.md)
-- [Workflows and jobs](services/docs/content/workflow-language.md)
-- [Channels and delivery](services/docs/content/delivery.md) — signed webhooks, Slack/Discord, payloads and retries
-- [Agent reference](services/docs/content/agent-guide.md) — the MCP tools and a typical build flow
-- [Architecture](services/docs/content/architecture.md) — services, request flow and data model
+Read the documentation at **[getwraith.github.io/wraith-website/docs](https://getwraith.github.io/wraith-website/docs/)**, or visit the **[Wraith website](https://getwraith.github.io/wraith-website/)** for the product tour and demo.
+
+- [First-time setup](https://getwraith.github.io/wraith-website/docs/setup/) — wizard, invites, SSO on first login, ownership handover
+- [Connect an agent](https://getwraith.github.io/wraith-website/docs/mcp/) — MCP clients, OAuth/SSO and tokens
+- [Team, SSO and access](https://getwraith.github.io/wraith-website/docs/team-and-access/) — roles, per-user permissions, groups and egress
+- [Recipes and fields](https://getwraith.github.io/wraith-website/docs/extracting-fields/)
+- [Workflows and jobs](https://getwraith.github.io/wraith-website/docs/workflow-language/)
+- [Channels and delivery](https://getwraith.github.io/wraith-website/docs/delivery/) — signed webhooks, Slack/Discord, payloads and retries
+- [Agent reference](https://getwraith.github.io/wraith-website/docs/agent-guide/) — the MCP tools and a typical build flow
+- [Architecture](https://getwraith.github.io/wraith-website/docs/architecture/) — services, request flow and data model
 
 ## Contributing
 
