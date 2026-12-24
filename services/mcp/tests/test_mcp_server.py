@@ -25,7 +25,16 @@ def test_remote_mcp_requires_account_token():
 
         missing = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
         assert missing.status_code == 401
-        assert missing.headers.get("www-authenticate") == "Bearer"
+        assert missing.headers.get("www-authenticate", "").startswith("Bearer")
+        assert "resource_metadata=" in missing.headers["www-authenticate"]
+
+        metadata = client.get("/.well-known/oauth-protected-resource")
+        assert metadata.status_code == 200
+        body = metadata.json()
+        assert body["resource"].endswith("/mcp")
+        assert body["authorization_servers"]
+        assert body["bearer_methods_supported"] == ["header"]
+        assert "workspace:read" in body["scopes_supported"]
 
         # Legacy shared/server tokens are not accepted; only account tokens.
         legacy = client.post(
@@ -47,9 +56,9 @@ def test_remote_mcp_forwards_verified_actor(monkeypatch):
 
     def fake_verify(self, supplied):
         if supplied == "wraith_pat_viewer":
-            return {"user": "viewer1", "role": "viewer"}
+            return {"user": "viewer1", "role": "viewer", "permissions": ["workspace:read"]}
         if supplied == "wraith_pat_operator":
-            return {"user": "op1", "role": "operator"}
+            return {"user": "op1", "role": "operator", "permissions": ["workspace:read", "sources:write"]}
         return None
 
     monkeypatch.setattr(remote.RemoteMCPAuthMiddleware, "_verify_personal_token", fake_verify)

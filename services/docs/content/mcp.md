@@ -30,12 +30,21 @@ docker compose --env-file .env -f compose.yaml up -d --build
 
 - Endpoint: `http://localhost:8765/mcp`
 - Transport: Streamable HTTP (stateful sessions)
-- Auth header: `Authorization: Bearer <personal token>` — create tokens per
-  account under **Settings → Your MCP access tokens**; each token inherits the
-  owner's RBAC role and is stored hashed. There is no environment/server token.
+- Authentication: OAuth browser sign-in (including SSO) **or** static
+  `Authorization: Bearer <personal token>`. Create personal tokens under
+  **Settings → Your MCP access tokens**; every token inherits the owner's
+  effective role and per-user permissions and is stored hashed. There is no
+  environment/server token.
+- OAuth discovery: `GET /.well-known/oauth-protected-resource` on the MCP
+  origin and `GET /.well-known/oauth-authorization-server` on the web/API
+  origin. OAuth-capable clients can connect with just the endpoint URL, sign in
+  through the browser (local account or SSO), and approve the client consent
+  page. Issued tokens expire after `WRAITH_OAUTH_TOKEN_DAYS` (default 30) and
+  are listed/revocable in Settings.
 - Health check (unauthenticated, no secrets): `GET http://localhost:8765/healthz`
-- The endpoint fails closed: missing, revoked or unknown tokens return 401;
-  viewer tokens are read-only at the tool/API boundary. With
+- The endpoint fails closed: missing, revoked, expired or unknown tokens return
+  401 with `WWW-Authenticate: Bearer resource_metadata="..."`; role and
+  per-user permissions are enforced at the API/tool boundary. With
   `WRAITH_MCP_REQUIRE_HTTPS=1`, plain-HTTP requests return 403.
 - Loopback binding (`127.0.0.1`) is the default; use the TLS profile below when
   hosting online.
@@ -255,8 +264,10 @@ What this does:
 
 - Caddy listens on ports 80 and 443, obtains/renews a Let's Encrypt certificate
   for `WRAITH_DOMAIN`, and redirects HTTP to HTTPS.
-- `/mcp` and `/healthz` are proxied to `mcp:8765`; all other paths go to
-  `web:3000`. Ports 3000, 3001 and 8765 stay bound to loopback.
+- `/mcp`, `/.well-known/oauth-protected-resource*` and `/healthz` are proxied
+  to `mcp:8765`; all other paths (including
+  `/.well-known/oauth-authorization-server` and the API) go to `web:3000`.
+  Ports 3000, 3001 and 8765 stay bound to loopback.
 - HSTS, `X-Content-Type-Options: nosniff` and a referrer policy are added.
 - Caddy sends `X-Forwarded-Proto: https`. With
   `WRAITH_MCP_REQUIRE_HTTPS=1`, the MCP service rejects plain-HTTP `/mcp`
@@ -274,9 +285,14 @@ then uses its local internal CA, which clients must trust.
 
 If TLS terminates elsewhere (Nginx, Traefik, a cloud load balancer):
 
-1. Forward `https://wraith.example.com/mcp` to `mcp:8765` / the private host,
-   preserving the path and setting `X-Forwarded-Proto: https`.
-2. Set `WRAITH_MCP_PUBLIC_URL=https://wraith.example.com/mcp` and
+1. Forward `https://wraith.example.com/mcp` and
+   `https://wraith.example.com/.well-known/oauth-protected-resource*` to
+   `mcp:8765` / the private host, preserving paths and setting
+   `X-Forwarded-Proto: https`. Forward
+   `https://wraith.example.com/.well-known/oauth-authorization-server` and
+   `/api/*` to the web/API origin.
+2. Set `WRAITH_PUBLIC_URL=https://wraith.example.com`,
+   `WRAITH_MCP_PUBLIC_URL=https://wraith.example.com/mcp` and
    `WRAITH_MCP_REQUIRE_HTTPS=1`. Keep `WRAITH_MCP_BIND_ADDRESS=127.0.0.1` when
    the proxy runs on the same host, or bind to a private interface only.
 3. Enable `COOKIE_SECURE=1` so the web session cookie is HTTPS-only.

@@ -6,7 +6,16 @@ from typing import Any, Dict, Iterator, Optional
 from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from wraith_core.auth import ROLES, ROLE_RANK, SESSION_COOKIE, read_session, verify_csrf
+from wraith_core.auth import (
+    ROLES,
+    ROLE_RANK,
+    SESSION_COOKIE,
+    effective_permissions,
+    normalize_permissions,
+    permissions_for_role,
+    read_session,
+    verify_csrf,
+)
 from wraith_core.models import AuditEvent, User
 
 
@@ -34,16 +43,32 @@ def _is_internal(request: Request) -> bool:
 
 
 def _internal_actor(request: Request) -> Dict[str, Any]:
-    """Service calls default to admin; MCP requests carry the token owner's role."""
+    """Service calls default to admin; MCP requests carry the token owner's role and permissions."""
     raw_user = request.headers.get("X-Wraith-Actor-User", "").strip()
     raw_role = request.headers.get("X-Wraith-Actor-Role", "").strip()
     if not raw_user or raw_role not in ROLES:
-        return {"user": "internal", "uid": None, "role": "admin", "csrf": "internal", "internal": True}
+        return {
+            "user": "internal",
+            "uid": None,
+            "role": "admin",
+            "permissions": permissions_for_role("admin"),
+            "csrf": "internal",
+            "internal": True,
+        }
     user = raw_user.encode("latin-1").decode("utf-8", "replace")
+    raw_permissions = request.headers.get("X-Wraith-Actor-Permissions")
+    if raw_permissions is not None:
+        try:
+            permissions = normalize_permissions(raw_permissions) or []
+        except ValueError:
+            permissions = []
+    else:
+        permissions = permissions_for_role(raw_role)
     return {
         "user": user,
         "uid": None,
         "role": raw_role,
+        "permissions": permissions,
         "csrf": "internal",
         "internal": True,
         "actor_authenticated": True,
@@ -70,6 +95,7 @@ def require_user(
         "user": user.username,
         "uid": user.id,
         "role": user.role,
+        "permissions": effective_permissions(user),
         "display_name": user.display_name or user.username,
         "csrf": data.get("csrf", ""),
         "internal": False,
@@ -81,6 +107,26 @@ def ensure_min_role(actor: Dict[str, Any], role: str) -> None:
         return
     if ROLE_RANK.get(str(actor.get("role") or "viewer"), 0) < ROLE_RANK[role]:
         raise HTTPException(status_code=403, detail=f"Requires {role} role.")
+
+
+def ensure_permission(actor: Dict[str, Any], permission: str) -> None:
+    if actor.get("internal") and not actor.get("actor_authenticated"):
+        return
+    granted = actor.get("permissions")
+    if granted is None:
+        granted = permissions_for_role(str(actor.get("role") or "viewer"))
+    if permission not in granted:
+        raise HTTPException(status_code=403, detail=f"Missing permission: {permission}.")
+
+
+def require_permission(permission: str, *, csrf: bool = False):
+    base = require_csrf if csrf else require_user
+
+    def dependency(actor: Dict[str, Any] = Depends(base)) -> Dict[str, Any]:
+        ensure_permission(actor, permission)
+        return actor
+
+    return dependency
 
 
 def require_operator(actor: Dict[str, Any] = Depends(require_user)) -> Dict[str, Any]:

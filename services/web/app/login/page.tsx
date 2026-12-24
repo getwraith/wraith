@@ -12,9 +12,13 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [sso, setSso] = useState<{ sso_enabled: boolean; button_label: string } | null>(null);
   const [ssoError, setSsoError] = useState(false);
+  const [nextPath, setNextPath] = useState("/");
   useEffect(() => {
     fetch("/api/v1/auth/providers").then((r) => r.json()).then(setSso).catch(() => setSso(null));
-    setSsoError(new URLSearchParams(window.location.search).has("sso_error"));
+    const params = new URLSearchParams(window.location.search);
+    setSsoError(params.has("sso_error"));
+    const next = params.get("next") || "/";
+    setNextPath(next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/");
   }, []);
   return (
     <div className="login-page">
@@ -30,7 +34,7 @@ export default function LoginPage() {
         <form onSubmit={async (event) => {
           event.preventDefault();
           setBusy(true); setError("");
-          try { await login(username, password); router.replace("/"); }
+          try { await login(username, password); router.replace(nextPath); }
           catch (err) { setError(String(err)); setBusy(false); }
         }}>
           <label>Username<input name="username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" spellCheck={false} /></label>
@@ -41,7 +45,7 @@ export default function LoginPage() {
         {sso?.sso_enabled && (
           <div className="sso-block">
             <p className="muted small">Or use your organization identity provider.</p>
-            <a className="btn primary" href="/api/v1/auth/oidc/login">{sso.button_label || "Sign in with SSO"}</a>
+            <a className="btn primary" href={`/api/v1/auth/oidc/login${nextPath !== "/" ? `?next=${encodeURIComponent(nextPath)}` : ""}`}>{sso.button_label || "Sign in with SSO"}</a>
           </div>
         )}
         {ssoError && <div className="error" role="alert">Single sign-on could not be completed. Try again or contact an administrator.</div>}

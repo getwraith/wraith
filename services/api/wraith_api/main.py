@@ -13,6 +13,7 @@ from wraith_api.routers.data import register_data_routes
 from wraith_api.routers.delivery import register_delivery_routes
 from wraith_api.routers.internal import register_internal_routes
 from wraith_api.routers.jobs import register_job_routes
+from wraith_api.routers.oauth import register_oauth_routes
 from wraith_api.routers.pages import register_page_routes
 from wraith_api.routers.proxies import register_proxy_routes
 from wraith_api.routers.users import register_user_routes
@@ -56,4 +57,5 @@ def create_app(
     register_internal_routes(app, factory)
     register_user_routes(app)
     register_proxy_routes(app)
+    register_oauth_routes(app)
     return app

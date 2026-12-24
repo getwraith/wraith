@@ -4,20 +4,42 @@ Wraith is a shared, open-source team workspace. There are no tenants, pricing,
 billing or per-source quotas: every signed-in user works on the same sources,
 jobs, runs, items, channels and proxy pool.
 
-## Roles
+## Roles and per-user permissions
 
-| Action | Viewer | Operator | Admin |
+Roles are permission presets; admins can also override permissions per user
+under **Settings → Team users & permissions**.
+
+| Permission | Viewer | Operator | Admin |
 |---|---:|---:|---:|
-| View workspace, items, runs, delivery | yes | yes | yes |
-| Export CSV/JSON | yes | yes | yes |
-| Create/edit/delete sources, jobs and channels; run/preview | no | yes | yes |
-| Manage the proxy pool and team users | no | no | yes |
-| View the audit log | no | no | yes |
+| `workspace:read` — view workspace, items, runs, delivery and export CSV/JSON | yes | yes | yes |
+| `pages:inspect` — inspect pages, validate recipes/workflows and preview | yes | yes | yes |
+| `sources:write` — create/edit/run/delete sources and refresh samples | no | yes | yes |
+| `jobs:write` — create/edit/run/delete jobs, retry or cancel runs | no | yes | yes |
+| `channels:write` — create delivery channels | no | yes | yes |
+| `proxies:manage` — manage and test the proxy pool | no | no | yes |
+| `users:manage` — manage users, roles and per-user permissions | no | no | yes |
+| `audit:view` — view the audit log | no | no | yes |
+
+- A user's role supplies the default permission set. Saving custom permissions
+  replaces that baseline for that user; **Reset to role defaults** clears the
+  override. Unknown permissions are rejected.
+- The API enforces permissions for both web sessions and MCP tool calls. MCP
+  OAuth tokens and personal tokens resolve the owner's current effective
+  permissions on every request, so permission changes, disabling a user or
+  revoking a token takes effect immediately.
+- A personal token's optional role override can only narrow the owner's
+  permissions (a viewer token stays read-only; an operator token cannot manage
+  users or proxies). Wraith prevents locking out the last enabled user with
+  `users:manage` and prevents admins from removing their own user-management
+  permission or demoting/disabling their own admin account.
+- SSO group mappings set the role baseline on login; per-user custom
+  permissions are preserved across SSO logins.
 
 The first admin is bootstrapped from `ADMIN_USERNAME` / `ADMIN_PASSWORD` (or
 `ADMIN_PASSWORD_HASH`) when the database has no users. That local account stays
 available as break-glass access even when SSO is enabled. Manage additional
-local users, roles and enabled state under **Settings → Team users**.
+local users, roles, permissions and enabled state under
+**Settings → Team users & permissions**.
 
 ## Single sign-on (OIDC)
 
@@ -60,24 +82,56 @@ https://wraith.example.com/api/v1/auth/oidc/callback
   by disabling the local user and/or removing the IdP group.
 - Set `OIDC_AUTO_PROVISION=0` to require an admin-created user first.
 
-## Personal MCP tokens
+## MCP authentication: OAuth, SSO and personal tokens
 
-SSO covers the web UI only. Agents authenticate to the remote MCP endpoint with
-personal account bearer tokens. There is no shared environment/server MCP
-token. Each user creates tokens under **Settings → Your MCP access tokens**, or
-via the companion CLI (`node services/cli/bin/wraith.mjs setup`), which can also write the
-selected MCP client config. SSO-only users can pass an existing token with
-`--token` / `WRAITH_PAT`.
+There is no shared environment/server MCP token. Remote MCP clients can
+authenticate in either of two ways:
+
+### OAuth browser sign-in (including SSO)
+
+The remote MCP endpoint advertises standard OAuth protected-resource metadata at
+`/.well-known/oauth-protected-resource` and points clients to Wraith's
+authorization server metadata at `/.well-known/oauth-authorization-server`
+(served by the API and proxied by the web app). OAuth-capable MCP clients can
+connect with just the endpoint URL:
+
+1. The client registers a public PKCE client via `POST /api/v1/oauth/register`
+   and opens `/api/v1/oauth/authorize`.
+2. If there is no web session, Wraith redirects to `/login` and preserves the
+   authorization request. Sign in with a local account or **Sign in with SSO**.
+3. Wraith shows a consent page for the client. Approving issues a short-lived
+   authorization code bound to PKCE; the client exchanges it at
+   `POST /api/v1/oauth/token` for a bearer token.
+4. The token is a personal account token (shown once, hashed at rest) and
+   appears under **Settings → Your MCP access tokens** as `OAuth: <client>`.
+   It expires after `WRAITH_OAUTH_TOKEN_DAYS` (default 30) and can be revoked at
+   any time.
+
+OAuth tokens are tied to the signed-in user and inherit their current role and
+per-user permissions. Because the browser authorization flow uses the same
+session cookie as the web app, SSO users get MCP access without copying a
+token, and SSO group/role changes, per-user permission edits, user disabling
+and token revocation apply on the next MCP request. Existing sessions are
+redirected back to the pending authorization after login.
+
+### Personal tokens
+
+Static-header MCP clients use personal account bearer tokens. Each user creates
+tokens under **Settings → Your MCP access tokens**, or via the companion CLI
+(`node services/cli/bin/wraith.mjs setup`), which can also write the selected
+MCP client config. SSO-only users can create tokens after signing in with SSO,
+or pass an existing token with `--token` / `WRAITH_PAT`.
 
 - Tokens start with `wraith_pat_` and are shown once; only a SHA-256 hash and
   display prefix are stored.
-- A token inherits the owner's RBAC role. An optional role override can only
-  narrow or match the owner's own role — a viewer token can call read tools but
-  mutating tools return 403; operator/admin tokens can mutate as their role
-  allows.
-- Revoking a token takes effect immediately. Disabling the owner invalidates
-  their tokens.
-- MCP passes raw collected content and item values through to any authorized agent token (subject to the role’s read/write permissions).
+- A token inherits the owner's effective permissions. An optional role override
+  can only narrow or match the owner's own role — a viewer token can call read
+  tools but mutating tools return 403; operator/admin tokens can mutate as their
+  role and per-user permissions allow.
+- Manual tokens created in Settings do not expire unless revoked. Disabling the
+  owner invalidates all tokens (personal and OAuth).
+- MCP passes raw collected content and item values through to any authorized
+  agent token (subject to the effective permissions).
 
 ## Egress per source
 

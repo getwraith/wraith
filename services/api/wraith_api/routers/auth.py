@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 
-from wraith_core.auth import SESSION_COOKIE, new_csrf, serializer_for, verify_password
+from wraith_core.auth import SESSION_COOKIE, effective_permissions, new_csrf, serializer_for, verify_password
 from wraith_core.models import User, utcnow
 from wraith_core.oidc import (
     OIDCConfig,
@@ -30,6 +30,20 @@ logger = logging.getLogger(__name__)
 STATE_COOKIE = "wraith_oidc_state"
 NONCE_COOKIE = "wraith_oidc_nonce"
 VERIFIER_COOKIE = "wraith_oidc_verifier"
+NEXT_COOKIE = "wraith_auth_next"
+
+
+def _safe_next(value: Optional[str]) -> str:
+    candidate = str(value or "").strip()
+    if (
+        not candidate
+        or not candidate.startswith("/")
+        or candidate.startswith("//")
+        or "\\" in candidate
+        or len(candidate) > 2000
+    ):
+        return "/"
+    return candidate
 
 
 def _set_session(request: Request, response: Response, user: User) -> str:
@@ -102,12 +116,13 @@ def register_auth_routes(app: FastAPI) -> None:
                 "user": user.username,
                 "uid": user.id,
                 "role": user.role,
+                "permissions": effective_permissions(user),
                 "display_name": user.display_name or user.username,
                 "csrf": data.get("csrf", ""),
             }
 
     @app.get("/api/v1/auth/oidc/login")
-    def oidc_login(request: Request):
+    def oidc_login(request: Request, next: Optional[str] = None):
         cfg = _oidc()
         if not cfg.enabled:
             raise HTTPException(status_code=404, detail="SSO is not configured.")
@@ -125,6 +140,7 @@ def register_auth_routes(app: FastAPI) -> None:
         secure = admin.cookie_secure
         for name, value in ((STATE_COOKIE, state), (NONCE_COOKIE, nonce), (VERIFIER_COOKIE, verifier)):
             response.set_cookie(name, value, max_age=600, httponly=True, samesite="lax", secure=secure, path="/")
+        response.set_cookie(NEXT_COOKIE, _safe_next(next), max_age=600, httponly=True, samesite="lax", secure=secure, path="/")
         return response
 
     @app.get("/api/v1/auth/oidc/callback")
@@ -204,8 +220,8 @@ def register_auth_routes(app: FastAPI) -> None:
             user.last_login_at = utcnow()
             record_audit(session, {"uid": user.id, "user": user.username}, action, "user", user.id, {"method": "oidc"})
             session.commit()
-            response = RedirectResponse("/", status_code=302)
+            response = RedirectResponse(_safe_next(request.cookies.get(NEXT_COOKIE)), status_code=302)
             _set_session(request, response, user)
-            for name in (STATE_COOKIE, NONCE_COOKIE, VERIFIER_COOKIE):
+            for name in (STATE_COOKIE, NONCE_COOKIE, VERIFIER_COOKIE, NEXT_COOKIE):
                 response.delete_cookie(name, path="/")
             return response

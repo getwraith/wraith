@@ -127,6 +127,77 @@ def verify_csrf(session: Dict[str, Any], token: Optional[str]) -> bool:
 ROLES = ("viewer", "operator", "admin")
 ROLE_RANK = {"viewer": 1, "operator": 2, "admin": 3}
 
+# Fine-grained permissions managed per user and enforced by the API and MCP.
+PERMISSIONS = (
+    "workspace:read",
+    "pages:inspect",
+    "sources:write",
+    "jobs:write",
+    "channels:write",
+    "proxies:manage",
+    "users:manage",
+    "audit:view",
+)
+PERMISSION_LABELS = {
+    "workspace:read": "View workspace and export data",
+    "pages:inspect": "Inspect pages, validate and preview",
+    "sources:write": "Create, edit, run and delete sources",
+    "jobs:write": "Create, edit, run and delete jobs",
+    "channels:write": "Manage delivery channels",
+    "proxies:manage": "Manage the proxy pool",
+    "users:manage": "Manage users, roles and permissions",
+    "audit:view": "View the audit log",
+}
+ROLE_PERMISSIONS = {
+    "viewer": ["workspace:read", "pages:inspect"],
+    "operator": ["workspace:read", "pages:inspect", "sources:write", "jobs:write", "channels:write"],
+    "admin": list(PERMISSIONS),
+}
+
+
+def permissions_for_role(role: str) -> list[str]:
+    return list(ROLE_PERMISSIONS.get(role, ROLE_PERMISSIONS["viewer"]))
+
+
+def normalize_permissions(values: Any) -> Optional[list[str]]:
+    """Validate and de-duplicate a custom permission list; None resets to role defaults."""
+    if values is None:
+        return None
+    if isinstance(values, str):
+        values = [part.strip() for part in values.split(",") if part.strip()]
+    if not isinstance(values, (list, tuple, set)):
+        raise ValueError("Permissions must be a list.")
+    cleaned: list[str] = []
+    for value in values:
+        name = str(value).strip()
+        if name not in PERMISSIONS:
+            raise ValueError(f"Unknown permission: {name}")
+        if name not in cleaned:
+            cleaned.append(name)
+    return cleaned
+
+
+def effective_permissions(user_or_role: Any, custom_permissions: Optional[Any] = None) -> list[str]:
+    """Resolve effective permissions for a User model or role string."""
+    if hasattr(user_or_role, "role"):
+        role = str(getattr(user_or_role, "role") or "viewer")
+        custom = getattr(user_or_role, "permissions", None) if custom_permissions is None else custom_permissions
+    else:
+        role = str(user_or_role or "viewer")
+        custom = custom_permissions
+    if custom is None:
+        return permissions_for_role(role)
+    try:
+        cleaned = normalize_permissions(custom)
+    except ValueError:
+        return []
+    return cleaned or []
+
+
+def intersect_permissions(permissions: list[str], allowed: list[str]) -> list[str]:
+    allowed_set = set(allowed)
+    return [permission for permission in permissions if permission in allowed_set]
+
 
 def new_api_token() -> tuple[str, str, str]:
     """Return (raw token, sha256 hash, display prefix)."""
@@ -168,8 +239,11 @@ def user_public(user) -> Dict[str, Any]:
         "display_name": user.display_name or user.username,
         "email": user.email,
         "role": user.role,
+        "permissions": list(user.permissions) if user.permissions is not None else None,
+        "effective_permissions": effective_permissions(user),
         "enabled": bool(user.enabled),
         "auth_source": user.auth_source,
+        "group_names": list(user.group_names or []),
         "created_at": user.created_at.isoformat() if user.created_at else None,
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
     }

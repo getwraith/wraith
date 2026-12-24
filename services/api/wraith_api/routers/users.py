@@ -10,18 +10,19 @@ from sqlalchemy.orm import Session
 
 from wraith_core.auth import (
     ROLES,
+    effective_permissions,
     hash_api_token,
     hash_password,
     new_api_token,
+    normalize_permissions,
     user_public,
 )
 from wraith_core.models import ApiToken, AuditEvent, User, utcnow
 from wraith_api.deps import (
     get_session,
     record_audit,
-    require_admin,
-    require_admin_csrf,
     require_csrf,
+    require_permission,
     require_user,
 )
 from wraith_api.schemas import TokenIn, UserIn, UserPatch
@@ -34,6 +35,7 @@ def _token_public(token: ApiToken) -> Dict[str, Any]:
         "prefix": token.prefix,
         "role_override": token.role_override,
         "created_at": token.created_at.isoformat() if token.created_at else None,
+        "expires_at": token.expires_at.isoformat() if token.expires_at else None,
         "last_used_at": token.last_used_at.isoformat() if token.last_used_at else None,
         "revoked_at": token.revoked_at.isoformat() if token.revoked_at else None,
     }
@@ -53,7 +55,7 @@ def _audit_public(event: AuditEvent) -> Dict[str, Any]:
 
 def register_user_routes(app: FastAPI) -> None:
     @app.get("/api/v1/users")
-    def list_users(session: Session = Depends(get_session), _=Depends(require_admin)):
+    def list_users(session: Session = Depends(get_session), _=Depends(require_permission("users:manage"))):
         users = session.scalars(select(User).order_by(User.username)).all()
         return {"users": [user_public(user) for user in users]}
 
@@ -61,7 +63,7 @@ def register_user_routes(app: FastAPI) -> None:
     def create_user(
         payload: UserIn,
         session: Session = Depends(get_session),
-        actor=Depends(require_admin_csrf),
+        actor=Depends(require_permission("users:manage", csrf=True)),
     ):
         username = payload.username.strip()
         if not username or len(username) > 80:
@@ -72,19 +74,27 @@ def register_user_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
         if session.scalar(select(User).where(User.username == username)):
             raise HTTPException(status_code=409, detail="A user with that username already exists.")
+        try:
+            permissions = normalize_permissions(payload.permissions)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         user = User(
             username=username,
             display_name=(payload.display_name or username).strip()[:120],
             email=(payload.email or "").strip()[:200] or None,
             password_hash=hash_password(payload.password),
             role=payload.role,
+            permissions=permissions,
             enabled=True,
             auth_source="local",
             created_at=utcnow(),
         )
         session.add(user)
         session.flush()
-        record_audit(session, actor, "user.create", "user", user.id, {"username": username, "role": payload.role})
+        record_audit(
+            session, actor, "user.create", "user", user.id,
+            {"username": username, "role": payload.role, "permissions": effective_permissions(user)},
+        )
         session.commit()
         session.refresh(user)
         return {"user": user_public(user)}
@@ -94,7 +104,7 @@ def register_user_routes(app: FastAPI) -> None:
         user_id: int,
         payload: UserPatch,
         session: Session = Depends(get_session),
-        actor=Depends(require_admin_csrf),
+        actor=Depends(require_permission("users:manage", csrf=True)),
     ):
         user = session.get(User, user_id)
         if user is None:
@@ -103,30 +113,48 @@ def register_user_routes(app: FastAPI) -> None:
         new_enabled = payload.enabled if payload.enabled is not None else user.enabled
         if new_role not in ROLES:
             raise HTTPException(status_code=400, detail="Role must be viewer, operator or admin.")
+        new_permissions = user.permissions
+        if "permissions" in payload.model_fields_set:
+            try:
+                new_permissions = normalize_permissions(payload.permissions)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         if actor.get("uid") == user.id and (new_enabled is False or new_role != "admin"):
             raise HTTPException(status_code=400, detail="You cannot disable or demote your own admin account.")
-        if (user.role == "admin" and (new_role != "admin" or not new_enabled)):
-            admins = session.scalars(select(User).where(User.role == "admin", User.enabled.is_(True))).all()
-            if len([u for u in admins if u.id != user.id]) == 0:
-                raise HTTPException(status_code=400, detail="At least one enabled admin is required.")
+        proposed = type("ProposedUser", (), {"role": new_role, "permissions": new_permissions})()
+        if actor.get("uid") == user.id and "users:manage" not in effective_permissions(proposed):
+            raise HTTPException(status_code=400, detail="You cannot remove your own user-management permission.")
+        if actor.get("uid") != user.id and (not new_enabled or "users:manage" not in effective_permissions(proposed)):
+            managers = []
+            for other in session.scalars(select(User).where(User.enabled.is_(True))).all():
+                if other.id == user.id:
+                    continue
+                if "users:manage" in effective_permissions(other):
+                    managers.append(other.id)
+            if not managers:
+                raise HTTPException(status_code=400, detail="At least one enabled user must be able to manage users.")
         if payload.display_name is not None:
             user.display_name = payload.display_name.strip()[:120]
         if payload.email is not None:
             user.email = payload.email.strip()[:200] or None
         user.role = new_role
+        user.permissions = new_permissions
         user.enabled = new_enabled
         if payload.password:
             if len(payload.password) < 8:
                 raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
             user.password_hash = hash_password(payload.password)
             user.auth_source = "local"
-        record_audit(session, actor, "user.update", "user", user.id, {"role": user.role, "enabled": user.enabled})
+        record_audit(
+            session, actor, "user.update", "user", user.id,
+            {"role": user.role, "enabled": user.enabled, "permissions": effective_permissions(user)},
+        )
         session.commit()
         session.refresh(user)
         return {"user": user_public(user)}
 
     @app.get("/api/v1/audit")
-    def list_audit(limit: int = 50, session: Session = Depends(get_session), _=Depends(require_admin)):
+    def list_audit(limit: int = 50, session: Session = Depends(get_session), _=Depends(require_permission("audit:view"))):
         limit = max(1, min(int(limit), 200))
         events = session.scalars(select(AuditEvent).order_by(AuditEvent.id.desc()).limit(limit)).all()
         return {"events": [_audit_public(event) for event in events]}

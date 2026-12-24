@@ -21,7 +21,7 @@ from wraith_core.models import (
     Source,
     utcnow,
 )
-from wraith_api.deps import get_session, record_audit, require_operator_csrf, require_user
+from wraith_api.deps import get_session, record_audit, require_permission
 from wraith_api.presenters import iso, run_out
 
 
@@ -32,7 +32,7 @@ def register_data_routes(app: FastAPI) -> None:
         source_id: Optional[int] = None,
         limit: int = 50,
         session: Session = Depends(get_session),
-        _=Depends(require_user),
+        _=Depends(require_permission("workspace:read")),
     ):
         query = select(Run).order_by(Run.id.desc()).limit(max(1, min(limit, 200)))
         if job_id is not None:
@@ -69,7 +69,7 @@ def register_data_routes(app: FastAPI) -> None:
         source_id: Optional[int] = None,
         limit: int = 1000,
         session: Session = Depends(get_session),
-        _=Depends(require_user),
+        _=Depends(require_permission("workspace:read")),
     ):
         limit = max(1, min(limit, 10000))
         query = select(Run).order_by(Run.id.desc()).limit(limit)
@@ -106,7 +106,7 @@ def register_data_routes(app: FastAPI) -> None:
         q: Optional[str] = None,
         limit: int = 5000,
         session: Session = Depends(get_session),
-        _=Depends(require_user),
+        _=Depends(require_permission("workspace:read")),
     ):
         limit = max(1, min(limit, 10000))
         query = (
@@ -149,14 +149,14 @@ def register_data_routes(app: FastAPI) -> None:
         return _export_response(rows, columns, format, "wraith-items", {"exported_at": iso(utcnow()), "items": rows})
 
     @app.get("/api/v1/runs/{run_id}")
-    def get_run(run_id: int, session: Session = Depends(get_session), _=Depends(require_user)):
+    def get_run(run_id: int, session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
         run = session.get(Run, run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found.")
         return {"run": run_out(run, session, include_results=True)}
 
     @app.post("/api/v1/runs/{run_id}/cancel")
-    def cancel_run(run_id: int, session: Session = Depends(get_session), actor=Depends(require_operator_csrf)):
+    def cancel_run(run_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("jobs:write", csrf=True))):
         run = session.get(Run, run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found.")
@@ -171,7 +171,7 @@ def register_data_routes(app: FastAPI) -> None:
         return {"ok": True, "run": run_out(run, session)}
 
     @app.post("/api/v1/runs/{run_id}/retry", status_code=202)
-    def retry_run(run_id: int, session: Session = Depends(get_session), actor=Depends(require_operator_csrf)):
+    def retry_run(run_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("jobs:write", csrf=True))):
         run = session.get(Run, run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found.")
@@ -199,7 +199,7 @@ def register_data_routes(app: FastAPI) -> None:
         run_id: int,
         format: str = "csv",
         session: Session = Depends(get_session),
-        _=Depends(require_user),
+        _=Depends(require_permission("workspace:read")),
     ):
         run = session.get(Run, run_id)
         if run is None:
@@ -224,7 +224,7 @@ def register_data_routes(app: FastAPI) -> None:
         q: Optional[str] = None,
         limit: int = 100,
         session: Session = Depends(get_session),
-        _=Depends(require_user),
+        _=Depends(require_permission("workspace:read")),
     ):
         limit = max(1, min(limit, 500))
         query = select(ItemModel)
@@ -267,7 +267,7 @@ def register_data_routes(app: FastAPI) -> None:
         q: Optional[str] = None,
         limit: int = 500,
         session: Session = Depends(get_session),
-        _=Depends(require_user),
+        _=Depends(require_permission("workspace:read")),
     ):
         limit = max(1, min(limit, 1000))
         query = (
@@ -357,7 +357,7 @@ def register_data_routes(app: FastAPI) -> None:
         channel_id: Optional[int] = None,
         limit: int = 50,
         session: Session = Depends(get_session),
-        _=Depends(require_user),
+        _=Depends(require_permission("workspace:read")),
     ):
         query = select(Delivery).order_by(Delivery.id.desc()).limit(max(1, min(limit, 200)))
         if job_id is not None:
@@ -383,7 +383,7 @@ def register_data_routes(app: FastAPI) -> None:
         }
 
     @app.get("/api/v1/queue/stats")
-    def queue_stats(session: Session = Depends(get_session), _=Depends(require_user)):
+    def queue_stats(session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
         pending = session.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.published_at.is_(None))) or 0
         published = session.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.published_at.is_not(None))) or 0
         river = {}

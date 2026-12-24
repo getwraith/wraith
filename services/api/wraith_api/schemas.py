@@ -81,6 +81,7 @@ class UserIn(BaseModel):
     display_name: str = ""
     email: Optional[str] = None
     role: str = "viewer"
+    permissions: Optional[List[str]] = None
 
 
 class UserPatch(BaseModel):
@@ -89,6 +90,7 @@ class UserPatch(BaseModel):
     role: Optional[str] = None
     enabled: Optional[bool] = None
     password: Optional[str] = None
+    permissions: Optional[List[str]] = None
 
 
 class TokenIn(BaseModel):

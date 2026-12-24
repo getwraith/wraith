@@ -83,12 +83,13 @@ docker compose --profile tls up -d --build
 ## Connect your agent
 
 MCP is the primary interface. There is **no shared server MCP token in `.env`**.
-Sign in, open **Settings → Your MCP access tokens**, and create a personal token
-for your account. Tokens:
+OAuth-capable clients can connect with just the endpoint URL and sign in through
+Wraith (including SSO). Static-header clients can sign in, open **Settings → Your
+MCP access tokens**, and create a personal token for their account. Tokens:
 
 - start with `wraith_pat_` and are shown once (stored hashed);
-- inherit your RBAC role (`viewer` read-only, `operator`, `admin`);
-- can be narrowed or revoked at any time.
+- inherit your RBAC role and per-user permissions (`viewer` read-only, `operator`, `admin`, plus admin-managed custom permissions);
+- can be narrowed or revoked at any time; OAuth tokens expire after 30 days by default.
 
 Endpoint and auth:
 
@@ -160,7 +161,7 @@ minted tokens for JSON clients.
 - **Jobs** — workflows, manual runs (reprocessing existing job items by default; scheduled runs stay incremental), previews with full sample content and timestamps, a results timeline graph in the job header, run history with selected results and CSV/JSON export, retry/cancel controls, delivery channels, revisions.
 - **Results** (with **Runs** tab) — results grouped by job with per-job detail pages: an interactive table (search, source filter, sortable columns, pagination, expandable rows) plus CSV/JSON export.
 - **Delivery** — webhook/Slack/Discord destinations and delivery log.
-- **Settings** — account, personal MCP tokens, team users, proxy pool, audit log.
+- **Settings** — account, personal MCP tokens, team users with roles and per-user permissions, proxy pool, audit log.
 
 Per-source egress options: **Tor** (default, anonymous, fails closed),
 **Vetted proxy pool** (operator-supplied proxies only; fails closed), or
