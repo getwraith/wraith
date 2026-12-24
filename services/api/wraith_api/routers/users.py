@@ -5,7 +5,7 @@ import datetime
 from typing import Any, Dict, Optional
 
 from fastapi import Depends, FastAPI, HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from wraith_core.auth import (
@@ -17,7 +17,7 @@ from wraith_core.auth import (
     normalize_permissions,
     user_public,
 )
-from wraith_core.models import ApiToken, AuditEvent, User, utcnow
+from wraith_core.models import ApiToken, AuditEvent, Channel, Job, Source, User, utcnow
 from wraith_api.deps import (
     get_session,
     record_audit,
@@ -25,7 +25,25 @@ from wraith_api.deps import (
     require_permission,
     require_user,
 )
-from wraith_api.schemas import TokenIn, UserIn, UserPatch
+from wraith_api.schemas import HandoverIn, TokenIn, UserIn, UserPatch
+
+
+def _owned_counts(session: Session, user_id: int) -> Dict[str, int]:
+    return {
+        "sources": int(session.scalar(select(func.count()).select_from(Source).where(Source.owner_id == user_id)) or 0),
+        "jobs": int(session.scalar(select(func.count()).select_from(Job).where(Job.owner_id == user_id)) or 0),
+        "channels": int(session.scalar(select(func.count()).select_from(Channel).where(Channel.owner_id == user_id)) or 0),
+    }
+
+
+def _handover_resources(session: Session, from_user_id: int, to_user_id: int) -> Dict[str, int]:
+    counts: Dict[str, int] = {}
+    for model, key in ((Source, "sources"), (Job, "jobs"), (Channel, "channels")):
+        rows = session.scalars(select(model).where(model.owner_id == from_user_id)).all()
+        for row in rows:
+            row.owner_id = to_user_id
+        counts[key] = len(rows)
+    return counts
 
 
 def _token_public(token: ApiToken) -> Dict[str, Any]:
@@ -57,7 +75,12 @@ def register_user_routes(app: FastAPI) -> None:
     @app.get("/api/v1/users")
     def list_users(session: Session = Depends(get_session), _=Depends(require_permission("users:manage"))):
         users = session.scalars(select(User).order_by(User.username)).all()
-        return {"users": [user_public(user) for user in users]}
+        return {
+            "users": [
+                {**user_public(user), "owned": _owned_counts(session, user.id)}
+                for user in users
+            ]
+        }
 
     @app.post("/api/v1/users", status_code=201)
     def create_user(
@@ -152,6 +175,86 @@ def register_user_routes(app: FastAPI) -> None:
         session.commit()
         session.refresh(user)
         return {"user": user_public(user)}
+
+    @app.post("/api/v1/users/{user_id}/handover")
+    def handover_user_resources(
+        user_id: int,
+        payload: HandoverIn,
+        session: Session = Depends(get_session),
+        actor=Depends(require_permission("users:manage", csrf=True)),
+    ):
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail="User not found.")
+        target_id = payload.to_user_id if payload.to_user_id is not None else actor.get("uid")
+        if not isinstance(target_id, int):
+            raise HTTPException(status_code=400, detail="Choose an active user to receive these resources.")
+        if target_id == user.id:
+            raise HTTPException(status_code=400, detail="Choose a different user.")
+        target = session.get(User, target_id)
+        if target is None or not target.enabled:
+            raise HTTPException(status_code=400, detail="The receiving user must be active.")
+        transferred = _handover_resources(session, user.id, target.id)
+        record_audit(
+            session,
+            actor,
+            "user.handover",
+            "user",
+            user.id,
+            {"to_user_id": target.id, "to_user": target.username, "transferred": transferred},
+        )
+        session.commit()
+        return {"ok": True, "from_user_id": user.id, "to_user_id": target.id, "to_user": target.username, "transferred": transferred}
+
+    @app.delete("/api/v1/users/{user_id}")
+    def delete_user(
+        user_id: int,
+        session: Session = Depends(get_session),
+        actor=Depends(require_permission("users:manage", csrf=True)),
+    ):
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail="User not found.")
+        if actor.get("uid") == user.id:
+            raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+        target = None
+        actor_id = actor.get("uid")
+        if isinstance(actor_id, int) and actor_id != user.id:
+            candidate = session.get(User, actor_id)
+            if candidate is not None and candidate.enabled:
+                target = candidate
+        if target is None:
+            for candidate in session.scalars(select(User).where(User.enabled.is_(True), User.id != user.id)).all():
+                if "users:manage" in effective_permissions(candidate):
+                    target = candidate
+                    break
+        if target is None:
+            if user.enabled and "users:manage" in effective_permissions(user):
+                raise HTTPException(status_code=400, detail="Add another active admin before deleting this user.")
+            target = None
+        transferred = _handover_resources(session, user.id, target.id) if target is not None else {"sources": 0, "jobs": 0, "channels": 0}
+        record_audit(
+            session,
+            actor,
+            "user.delete",
+            "user",
+            user.id,
+            {
+                "username": user.username,
+                "role": user.role,
+                "to_user_id": target.id if target else None,
+                "to_user": target.username if target else None,
+                "transferred": transferred,
+            },
+        )
+        session.delete(user)
+        session.commit()
+        return {
+            "ok": True,
+            "transferred": transferred,
+            "to_user_id": target.id if target else None,
+            "to_user": target.username if target else None,
+        }
 
     @app.get("/api/v1/audit")
     def list_audit(limit: int = 50, session: Session = Depends(get_session), _=Depends(require_permission("audit:view"))):

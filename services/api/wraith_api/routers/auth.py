@@ -7,10 +7,11 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from wraith_core.auth import SESSION_COOKIE, effective_permissions, new_csrf, serializer_for, verify_password
-from wraith_core.models import User, utcnow
+from wraith_core.models import User, UserInvite, utcnow
+from wraith_core.setup import ensure_workspace, invite_is_active, workspace_name
 from wraith_core.oidc import (
     OIDCConfig,
     OIDCError,
@@ -118,6 +119,7 @@ def register_auth_routes(app: FastAPI) -> None:
                 "role": user.role,
                 "permissions": effective_permissions(user),
                 "display_name": user.display_name or user.username,
+                "workspace_name": workspace_name(session),
                 "csrf": data.get("csrf", ""),
             }
 
@@ -177,8 +179,34 @@ def register_auth_routes(app: FastAPI) -> None:
             user = session.scalar(
                 select(User).where(User.oidc_issuer == cfg.issuer, User.oidc_subject == subject)
             )
+            user_count = int(session.scalar(select(func.count()).select_from(User)) or 0)
+            invite = None
+            if email:
+                candidates = session.scalars(
+                    select(UserInvite).where(
+                        func.lower(UserInvite.email) == email.lower(),
+                        UserInvite.used_at.is_(None),
+                    ).order_by(UserInvite.id.desc())
+                ).all()
+                invite = next((row for row in candidates if invite_is_active(row)), None)
             if user is None:
-                if not cfg.auto_provision:
+                groups = claims.get(cfg.groups_claim) or []
+                if isinstance(groups, str):
+                    groups = [groups]
+                if user_count == 0:
+                    # First SSO login bootstraps the workspace owner. If admin
+                    # groups are configured, only a matching admin may claim it.
+                    if cfg.admin_groups and not (set(str(g) for g in groups) & set(cfg.admin_groups)):
+                        return RedirectResponse("/login?sso_error=1", status_code=302)
+                    role = "admin"
+                    action = "auth.oidc.bootstrap"
+                elif invite is not None:
+                    role = role_from_claims(cfg, claims, existing_role=invite.role)
+                    action = "auth.oidc.invite"
+                elif cfg.auto_provision:
+                    role = role_from_claims(cfg, claims)
+                    action = "auth.oidc.provision"
+                else:
                     return RedirectResponse("/login?sso_error=1", status_code=302)
                 base = username
                 candidate = base
@@ -186,15 +214,12 @@ def register_auth_routes(app: FastAPI) -> None:
                 while session.scalar(select(User).where(User.username == candidate)):
                     suffix += 1
                     candidate = f"{base}-{suffix}"[:80]
-                groups = claims.get(cfg.groups_claim) or []
-                if isinstance(groups, str):
-                    groups = [groups]
                 user = User(
                     username=candidate,
                     display_name=display,
                     email=email or None,
                     password_hash=None,
-                    role=role_from_claims(cfg, claims),
+                    role=role,
                     enabled=True,
                     auth_source="oidc",
                     oidc_issuer=cfg.issuer,
@@ -204,7 +229,18 @@ def register_auth_routes(app: FastAPI) -> None:
                 )
                 session.add(user)
                 session.flush()
-                action = "auth.oidc.provision"
+                if invite is not None:
+                    invite.used_at = utcnow()
+                    invite.accepted_by_id = user.id
+                    record_audit(
+                        session,
+                        {"uid": user.id, "user": user.username},
+                        "invite.accept",
+                        "invite",
+                        invite.id,
+                        {"role": user.role, "method": "oidc"},
+                    )
+                ensure_workspace(session, complete=True)
             else:
                 if not user.enabled:
                     return RedirectResponse("/login?sso_error=1", status_code=302)
@@ -218,7 +254,14 @@ def register_auth_routes(app: FastAPI) -> None:
                     user.role = role_from_claims(cfg, claims, existing_role=user.role)
                 action = "auth.oidc.login"
             user.last_login_at = utcnow()
-            record_audit(session, {"uid": user.id, "user": user.username}, action, "user", user.id, {"method": "oidc"})
+            record_audit(
+                session,
+                {"uid": user.id, "user": user.username},
+                action,
+                "user",
+                user.id,
+                {"method": "oidc", "role": user.role, "workspace": workspace_name(session)},
+            )
             session.commit()
             response = RedirectResponse(_safe_next(request.cookies.get(NEXT_COOKIE)), status_code=302)
             _set_session(request, response, user)

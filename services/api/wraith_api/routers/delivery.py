@@ -32,6 +32,7 @@ def _channel_public(channel: Channel, app_secret: str, job_count: int | None = N
     data: Dict[str, Any] = {
         "id": channel.id,
         "name": channel.name,
+        "owner_id": channel.owner_id,
         "type": channel.type,
         "mode": channel.mode,
         "enabled": bool(channel.enabled),
@@ -95,6 +96,7 @@ def register_delivery_routes(app: FastAPI) -> None:
         signing_secret = generate_signing_secret() if channel_type == "webhook" else None
         channel = Channel(
             name=name,
+            owner_id=actor.get("uid") if isinstance(actor.get("uid"), int) else None,
             type=channel_type,
             url_enc=encrypt_secret(url, app_secret()),
             signing_secret_enc=encrypt_secret(signing_secret, app_secret()) if signing_secret else None,

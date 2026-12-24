@@ -5,7 +5,7 @@ const sidebars = {
     {
       type: "category",
       label: "Get started",
-      items: ["mcp", "team-and-access"],
+      items: ["setup", "mcp", "team-and-access"],
     },
     {
       type: "category",

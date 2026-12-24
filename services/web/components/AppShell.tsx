@@ -20,17 +20,24 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [session, setSession] = useState<Session | null | undefined>(undefined);
-  const isLogin = pathname === "/login";
+  const isPublic = pathname === "/login" || pathname === "/setup" || pathname.startsWith("/invite/");
 
   useEffect(() => {
-    if (isLogin) return;
-    loadSession().then((value) => {
+    if (isPublic) return;
+    loadSession().then(async (value) => {
       setSession(value);
-      if (!value) router.replace("/login");
+      if (!value) {
+        try {
+          const status = await fetch("/api/v1/setup/status").then((r) => r.json());
+          router.replace(status?.needs_setup ? "/setup" : "/login");
+        } catch {
+          router.replace("/login");
+        }
+      }
     });
-  }, [isLogin, router]);
+  }, [isPublic, router]);
 
-  if (isLogin) return <>{children}</>;
+  if (isPublic) return <>{children}</>;
   if (session === undefined) {
     return (
       <div className="loading-screen">

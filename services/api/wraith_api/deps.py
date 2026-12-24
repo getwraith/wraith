@@ -64,9 +64,11 @@ def _internal_actor(request: Request) -> Dict[str, Any]:
             permissions = []
     else:
         permissions = permissions_for_role(raw_role)
+    raw_uid = request.headers.get("X-Wraith-Actor-User-Id", "").strip()
+    uid = int(raw_uid) if raw_uid.isdigit() else None
     return {
         "user": user,
-        "uid": None,
+        "uid": uid,
         "role": raw_role,
         "permissions": permissions,
         "csrf": "internal",

@@ -35,11 +35,18 @@ under **Settings → Team users & permissions**.
 - SSO group mappings set the role baseline on login; per-user custom
   permissions are preserved across SSO logins.
 
-The first admin is bootstrapped from `ADMIN_USERNAME` / `ADMIN_PASSWORD` (or
-`ADMIN_PASSWORD_HASH`) when the database has no users. That local account stays
-available as break-glass access even when SSO is enabled. Manage additional
-local users, roles, permissions and enabled state under
-**Settings → Team users & permissions**.
+On a fresh database, open `/setup` to create the workspace and first admin
+account through the first-run wizard — see [First-time setup](setup.md). That
+local account stays available as break-glass access even when SSO is enabled.
+Legacy deployments can still set `ADMIN_USERNAME` / `ADMIN_PASSWORD` (or
+`ADMIN_PASSWORD_HASH`) to bootstrap an admin automatically.
+
+Manage additional local users, roles, permissions, invitations and enabled
+state under **Settings → Team users & permissions**. Team invitations create
+one-time `/invite/<token>` links with a role; an invited email also receives
+that role on first SSO sign-in. Admins can transfer a user's owned sources,
+jobs and channels to themselves, or delete a user with automatic handover to
+the acting admin.
 
 ## Single sign-on (OIDC)
 

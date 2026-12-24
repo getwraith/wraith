@@ -200,10 +200,17 @@ class RemoteMCPAuthMiddleware:
         headers = [
             (key, value)
             for key, value in scope.get("headers", [])
-            if key.lower() not in (b"x-wraith-actor-user", b"x-wraith-actor-role", b"x-wraith-actor-permissions")
+            if key.lower() not in (
+                b"x-wraith-actor-user",
+                b"x-wraith-actor-role",
+                b"x-wraith-actor-permissions",
+                b"x-wraith-actor-user-id",
+            )
         ]
         headers.append((b"x-wraith-actor-user", str(actor["user"]).encode("utf-8")))
         headers.append((b"x-wraith-actor-role", str(actor["role"]).encode("latin-1")))
+        if actor.get("user_id") is not None:
+            headers.append((b"x-wraith-actor-user-id", str(actor["user_id"]).encode("ascii")))
         if isinstance(actor.get("permissions"), list):
             headers.append((b"x-wraith-actor-permissions", ",".join(str(p) for p in actor["permissions"]).encode("latin-1")))
         scope = dict(scope)

@@ -41,6 +41,9 @@ async def _actor_middleware(ctx, call_next):
                 permissions = headers.get("x-wraith-actor-permissions")
                 if permissions is not None:
                     actor["permissions"] = permissions
+                user_id = headers.get("x-wraith-actor-user-id")
+                if user_id and str(user_id).isdigit():
+                    actor["user_id"] = str(user_id)
     except Exception:
         actor = None
     token = CURRENT_ACTOR.set(actor)
@@ -79,6 +82,8 @@ def _api() -> WraithAPI:
         }
         if "permissions" in actor:
             headers["X-Wraith-Actor-Permissions"] = actor["permissions"]
+        if "user_id" in actor:
+            headers["X-Wraith-Actor-User-Id"] = actor["user_id"]
     return WraithAPI(
         os.getenv("WRAITH_API_INTERNAL_URL", "http://api:8000"),
         os.getenv("WRAITH_INTERNAL_TOKEN", ""),

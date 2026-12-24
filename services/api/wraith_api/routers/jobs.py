@@ -59,6 +59,7 @@ def register_job_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail="One or more channels do not exist.")
         job = Job(
             name=payload.name.strip(),
+            owner_id=actor.get("uid") if isinstance(actor.get("uid"), int) else None,
             description=payload.description[:300],
             enabled=payload.enabled,
             interval_minutes=int(payload.interval_minutes),
