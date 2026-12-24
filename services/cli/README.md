@@ -39,9 +39,12 @@ and, with `--token` or `WRAITH_PAT`, the personal token itself. Operational
 commands use the personal token over MCP; set `--app-url`/`WRAITH_URL` and
 `--mcp-url`/`WRAITH_MCP_URL` when not using local defaults.
 
-Release: run tests with `node --test test/*.test.mjs`, verify the tarball with
-`npm run check-package`, bump `services/cli/package.json`, and tag
-`cli-vX.Y.Z`. The published package is limited to `package.json`, `README.md`,
+Release: use Conventional Commits (`feat(cli):`, `fix(cli):`, `BREAKING
+CHANGE:`); Release Please opens a version/changelog PR automatically, and
+merging it creates the `cli-vX.Y.Z` tag. The CLI release workflow then runs
+tests with `node --test test/*.test.mjs`, verifies the tarball with
+`npm run check-package`, publishes or stages the package, and creates the
+GitHub Release. The published package is limited to `package.json`, `README.md`,
 `bin/wraith.mjs` and `wraith.mjs`; the check and `prepublishOnly` gate reject
 unexpected files and secret-like values such as tokens, private keys or
 credential environment assignments. The `Wraith CLI release` workflow verifies

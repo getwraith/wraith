@@ -63,7 +63,7 @@ jobs:
             echo "NPM_RELEASE_NOTE=npm package not published (NPM_TOKEN is not configured)" >> "$GITHUB_ENV"
             echo "NPM_TOKEN is not configured; skipping npm publish while still creating the standalone GitHub Release."
           fi
-      - name: Publish @getwraith/cli to npm
+      - name: Publish or stage @getwraith/cli on npm
         id: npm_publish
         if: startsWith(github.ref, 'refs/tags/cli-v') && steps.npm.outputs.configured == 'true'
         shell: bash
@@ -71,16 +71,31 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
+          staged_already=false
+          if npm view "@getwraith/cli@${CLI_VERSION}" version >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "NPM_RELEASE_NOTE=npm package @getwraith/cli@${CLI_VERSION} is already published" >> "$GITHUB_ENV"
+            exit 0
+          fi
           if npm publish --provenance --access public; then
             echo "published=true" >> "$GITHUB_OUTPUT"
             echo "NPM_RELEASE_NOTE=npm package @getwraith/cli@${CLI_VERSION} published with provenance" >> "$GITHUB_ENV"
-          else
-            echo "Direct npm publish was not accepted by this token; staging for maintainer approval instead."
-            npm stage publish --provenance --access public
-            echo "published=false" >> "$GITHUB_OUTPUT"
-            echo "NPM_RELEASE_NOTE=npm package @getwraith/cli@${CLI_VERSION} staged for maintainer approval in npm" >> "$GITHUB_ENV"
-            echo "::warning::The npm token staged the package instead of publishing directly. Approve it in npm to make it public."
+            exit 0
           fi
+          echo "Direct npm publish was not accepted by this token; staging for maintainer approval instead."
+          if ! npm stage publish --provenance --access public; then
+            if npm stage list @getwraith/cli 2>/dev/null | grep -Fq "${CLI_VERSION}"; then
+              echo "Version ${CLI_VERSION} is already staged; reusing the existing staged package."
+              staged_already=true
+            else
+              echo "Could not publish or stage @getwraith/cli@${CLI_VERSION}." >&2
+              exit 1
+            fi
+          fi
+          echo "published=false" >> "$GITHUB_OUTPUT"
+          echo "NPM_RELEASE_NOTE=npm package @getwraith/cli@${CLI_VERSION} staged for maintainer approval in npm" >> "$GITHUB_ENV"
+          echo "::warning::The npm token staged the package instead of publishing directly. Approve it in npm to make it public."
+          echo "staged_already=${staged_already}" >> "$GITHUB_OUTPUT"
       - name: Verify published npm package
         if: startsWith(github.ref, 'refs/tags/cli-v') && steps.npm_publish.outputs.published == 'true'
         run: npm view "@getwraith/cli@${CLI_VERSION}" version dist.tarball --json
@@ -88,7 +103,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Show staged npm package
         if: startsWith(github.ref, 'refs/tags/cli-v') && steps.npm_publish.outputs.published == 'false'
-        run: npm stage list "@getwraith/cli@${CLI_VERSION}"
+        run: npm stage list "@getwraith/cli" --json
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Create Wraith CLI GitHub Release
