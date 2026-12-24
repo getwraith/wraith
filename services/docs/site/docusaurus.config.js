@@ -6,8 +6,8 @@ const config = {
   title: "Wraith",
   tagline: "See without a trace.",
   favicon: "img/logo-wraith.webp",
-  url: "http://localhost:3001",
-  baseUrl: "/",
+  url: process.env.DOCS_PUBLIC_URL || "http://localhost:3001",
+  baseUrl: process.env.DOCS_BASE_URL || "/",
   onBrokenLinks: "warn",
   markdown: {
     mermaid: true,
