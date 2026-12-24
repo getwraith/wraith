@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { ALLOWED_FILES, auditPackage, parsePackOutput, scanPackageText } from "../scripts/verify-package.mjs";
@@ -6,8 +7,9 @@ import { ALLOWED_FILES, auditPackage, parsePackOutput, scanPackageText } from ".
 test("published CLI package contains only expected files and no sensitive data", () => {
   const result = auditPackage();
   assert.equal(result.name, "@getwraith/cli");
-  assert.equal(result.version, "0.0.1");
-  assert.equal(result.filename, "getwraith-cli-0.0.1.tgz");
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(result.version, pkg.version);
+  assert.equal(result.filename, `getwraith-cli-${pkg.version}.tgz`);
   assert.deepEqual(result.files, ALLOWED_FILES);
 });
 
