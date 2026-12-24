@@ -1,0 +1,19 @@
+const API_URL = process.env.WRAITH_API_INTERNAL_URL || "http://127.0.0.1:8000";
+
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  output: "standalone",
+  env: {
+    NEXT_PUBLIC_DOCS_URL: process.env.WRAITH_DOCS_PUBLIC_URL || "http://localhost:3001",
+  },
+  async redirects() {
+    return [{ source: "/agent", destination: "/connect", permanent: false }];
+  },
+  async rewrites() {
+    return [
+      { source: "/api/:path*", destination: `${API_URL}/api/:path*` },
+      { source: "/internal/:path*", destination: `${API_URL}/internal/:path*` },
+    ];
+  },
+};
+export default nextConfig;

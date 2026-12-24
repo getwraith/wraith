@@ -1,0 +1,60 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+
+# Node / Next.js / Docusaurus
+**/node_modules/
+services/web/.next/
+services/web/out/
+services/docs/site/build/
+services/docs/site/.docusaurus/
+out/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+.envrc
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.tgz
+*.tar.gz
+*.zip
+
+# Runtime data and generated output
+data/
+reports/
+*.log
+.tools/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Generated brand previews (not committed; runtime assets live in services/web/public/brand)
+services/web/brand/brand-preview.png
+services/web/brand/preview.html
+services/web/brand/social-card.svg
+services/web/brand/social-card.png

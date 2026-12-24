@@ -1,0 +1,19 @@
+# Minimal Tor sidecar.  SOCKS for scraping, ControlPort for NEWNYM circuit
+# rotation.  Control auth is a password when TOR_CONTROL_PASSWORD is set;
+# otherwise the port is unauthenticated and must only be reachable on a
+# private Docker network (the compose file does that).
+SocksPort 0.0.0.0:9050
+ControlPort 0.0.0.0:9051
+
+DataDirectory /var/lib/tor
+
+# Keep circuits short-lived.  The scraper also requests NEWNYM itself, but
+# these limits make a stale circuit expire even if the control port is down.
+MaxCircuitDirtiness 120
+NewCircuitPeriod 60
+CircuitBuildTimeout 30
+NumEntryGuards 8
+
+# Do not write a log with client IPs; log level is intentionally terse.
+SafeLogging 1
+Log notice stdout

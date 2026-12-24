@@ -1,0 +1,224 @@
+name: wraith
+
+x-postgres-env: &postgres-env
+  POSTGRES_DB: ${POSTGRES_DB:-wraith}
+  POSTGRES_USER: ${POSTGRES_USER:-wraith}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+
+x-backend-env: &backend-env
+  WRAITH_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-wraith}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-wraith}
+  WRAITH_INTERNAL_TOKEN: ${WRAITH_INTERNAL_TOKEN:?Set WRAITH_INTERNAL_TOKEN in .env}
+  ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+  ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:-}
+  SESSION_SECRET: ${SESSION_SECRET:-}
+  COOKIE_SECURE: ${COOKIE_SECURE:-0}
+  EGRESS_MODE: ${EGRESS_MODE:-tor}
+  TOR_SOCKS: socks5h://tor:9050
+  TOR_CONTROL: tor:9051
+  TOR_CONTROL_PASSWORD: ${TOR_CONTROL_PASSWORD:-}
+  PROXY_POOL_ENABLED: ${PROXY_POOL_ENABLED:-false}
+  PROXY_CACHE: /app/data/proxies.db
+  PROXY_FETCH_VIA_TOR: "true"
+  EGRESS_ALLOW_PROXY_FALLBACK: ${EGRESS_ALLOW_PROXY_FALLBACK:-false}
+  EGRESS_ALLOW_DIRECT_FALLBACK: "false"
+
+services:
+  postgres:
+    build:
+      context: ./services/postgres
+    image: wraith-postgres:local
+    restart: unless-stopped
+    environment:
+      <<: *postgres-env
+    volumes:
+      - wraith-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [wraith]
+
+  tor:
+    build:
+      context: ./services/tor
+    restart: unless-stopped
+    environment:
+      - TOR_CONTROL_PASSWORD=${TOR_CONTROL_PASSWORD:-}
+      - TOR_COOKIE_AUTH=${TOR_COOKIE_AUTH:-false}
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 9050 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks: [wraith]
+
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+      args:
+        INSTALL_BROWSER: ${INSTALL_BROWSER:-1}
+    image: wraith-api:local
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      tor:
+        condition: service_started
+    environment:
+      <<: *backend-env
+      WRAITH_HOST: 0.0.0.0
+      WRAITH_PORT: "8000"
+      WRAITH_ORCHESTRATOR_INTERNAL_URL: http://orchestrator:8080
+      ALLOW_DIRECT_EGRESS: ${ALLOW_DIRECT_EGRESS:-1}
+      WRAITH_PUBLIC_URL: ${WRAITH_PUBLIC_URL:-http://localhost:3000}
+      OIDC_ENABLED: ${OIDC_ENABLED:-0}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid profile email groups}
+      OIDC_BUTTON_LABEL: ${OIDC_BUTTON_LABEL:-Sign in with SSO}
+      OIDC_DEFAULT_ROLE: ${OIDC_DEFAULT_ROLE:-viewer}
+      OIDC_ADMIN_GROUPS: ${OIDC_ADMIN_GROUPS:-}
+      OIDC_OPERATOR_GROUPS: ${OIDC_OPERATOR_GROUPS:-}
+      OIDC_ALLOWED_EMAIL_DOMAINS: ${OIDC_ALLOWED_EMAIL_DOMAINS:-}
+      OIDC_AUTO_PROVISION: ${OIDC_AUTO_PROVISION:-1}
+      OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
+    volumes:
+      - wraith-data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=2)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks: [wraith]
+
+  mcp:
+    build:
+      context: .
+      dockerfile: services/mcp/Dockerfile
+    image: wraith-mcp:local
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      WRAITH_API_INTERNAL_URL: http://api:8000
+      WRAITH_INTERNAL_TOKEN: ${WRAITH_INTERNAL_TOKEN:?Set WRAITH_INTERNAL_TOKEN in .env}
+      WRAITH_MCP_HOST: 0.0.0.0
+      WRAITH_MCP_PORT: "8765"
+      WRAITH_MCP_REQUIRE_HTTPS: ${WRAITH_MCP_REQUIRE_HTTPS:-0}
+    ports:
+      - "${WRAITH_MCP_BIND_ADDRESS:-127.0.0.1}:${WRAITH_MCP_PORT:-8765}:8765"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=2)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks: [wraith]
+
+  docs:
+    build:
+      context: .
+      dockerfile: services/docs/Dockerfile
+    image: wraith-docs:local
+    restart: unless-stopped
+    ports:
+      - "${WRAITH_BIND_ADDRESS:-127.0.0.1}:${WRAITH_DOCS_PORT:-3001}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks: [wraith]
+
+  orchestrator:
+    build:
+      context: ./services/orchestrator
+      dockerfile: Dockerfile
+    image: wraith-orchestrator:local
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    environment:
+      WRAITH_DATABASE_URL: postgres://${POSTGRES_USER:-wraith}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-wraith}?sslmode=disable
+      WRAITH_API_INTERNAL_URL: http://api:8000
+      WRAITH_INTERNAL_TOKEN: ${WRAITH_INTERNAL_TOKEN:?Set WRAITH_INTERNAL_TOKEN in .env}
+      WRAITH_ORCHESTRATOR_PORT: "8080"
+      WRAITH_SCAN_SECONDS: ${WRAITH_SCAN_SECONDS:-15}
+      WRAITH_RELAY_SECONDS: ${WRAITH_RELAY_SECONDS:-2}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks: [wraith]
+
+  web:
+    build:
+      context: .
+      dockerfile: services/web/Dockerfile
+      args:
+        WRAITH_API_INTERNAL_URL: http://api:8000
+        WRAITH_DOCS_PUBLIC_URL: ${WRAITH_DOCS_PUBLIC_URL:-http://localhost:3001}
+    image: wraith-web:local
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      WRAITH_API_INTERNAL_URL: http://api:8000
+      WRAITH_MCP_INTERNAL_URL: http://mcp:8765
+      WRAITH_MCP_PUBLIC_URL: ${WRAITH_MCP_PUBLIC_URL:-http://localhost:8765/mcp}
+      WRAITH_INTERNAL_TOKEN: ${WRAITH_INTERNAL_TOKEN:?Set WRAITH_INTERNAL_TOKEN in .env}
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "${WRAITH_BIND_ADDRESS:-127.0.0.1}:${WRAITH_WEB_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/login || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks: [wraith]
+
+  caddy:
+    image: caddy:2.8-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+      mcp:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+      docs:
+        condition: service_healthy
+    environment:
+      WRAITH_DOMAIN: ${WRAITH_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./services/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - wraith-caddy-data:/data
+      - wraith-caddy-config:/config
+    networks: [wraith]
+
+volumes:
+  wraith-pgdata:
+  wraith-data:
+  wraith-caddy-data:
+  wraith-caddy-config:
+
+networks:
+  wraith:
+    driver: bridge

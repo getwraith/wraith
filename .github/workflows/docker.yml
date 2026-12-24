@@ -1,0 +1,46 @@
+name: Docker stack build
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: API
+            file: services/api/Dockerfile
+            context: .
+          - name: MCP
+            file: services/mcp/Dockerfile
+            context: .
+          - name: Docs
+            file: services/docs/Dockerfile
+            context: .
+          - name: Web
+            file: services/web/Dockerfile
+            context: .
+          - name: Orchestrator
+            file: services/orchestrator/Dockerfile
+            context: ./services/orchestrator
+          - name: Postgres
+            file: services/postgres/Dockerfile
+            context: ./services/postgres
+          - name: Tor
+            file: services/tor/Dockerfile
+            context: ./services/tor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build ${{ matrix.name }} image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: false
+          build-args: |
+            INSTALL_BROWSER=0

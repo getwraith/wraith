@@ -1,0 +1,52 @@
+# @getwraith/cli
+
+Zero-dependency Node 20+ companion CLI for Wraith. It signs in with a local
+Wraith account, mints a personal MCP token, merges the Wraith server entry into
+a client config (backup + `0600` mode), or prints the config. JSON/JSONC
+configs are patched in place so comments and unrelated settings survive.
+
+```bash
+npm install -g @getwraith/cli
+wraith setup --client auto
+wraith setup --client opencode
+wraith setup --client claude-desktop
+wraith status
+wraith doctor
+```
+
+Supported clients: `opencode`, `claude-code`, `claude-desktop`, `codex`,
+`cursor`, `vscode`, `windsurf`, `gemini`, `mistral`, plus `auto` detection.
+
+Setup options: `--token`/`WRAITH_PAT` (skip login; good for SSO-only users),
+`--rotate` (mint a new token even if the client config already has one),
+`--client`, `--mcp-url`, `--app-url`, `--config`, `--print`, `--yes`.
+Re-running setup for JSON/JSONC clients reuses the token already in the
+client config. Codex/Mistral configs reference `WRAITH_PAT` and the CLI prints
+the export line; pass `--token`/`WRAITH_PAT` to reuse an existing token with
+those TOML clients.
+
+```bash
+wraith uninstall --client auto --yes
+wraith sources
+wraith jobs
+wraith run 15 --wait
+wraith results 15 --limit 20
+WRAITH_PAT=wraith_pat_… wraith export 15 --format csv --output results.csv
+```
+
+`wraith doctor` (same checks as `wraith status`) validates the app, MCP health
+and, with `--token` or `WRAITH_PAT`, the personal token itself. Operational
+commands use the personal token over MCP; set `--app-url`/`WRAITH_URL` and
+`--mcp-url`/`WRAITH_MCP_URL` when not using local defaults.
+
+Release: run tests with `node --test test/*.test.mjs`, verify the tarball with
+`npm run check-package`, bump `services/cli/package.json`, and tag
+`cli-vX.Y.Z`. The published package is limited to `package.json`, `README.md`,
+`bin/wraith.mjs` and `wraith.mjs`; the check and `prepublishOnly` gate reject
+unexpected files and secret-like values such as tokens, private keys or
+credential environment assignments. The `Wraith CLI release` workflow verifies
+the tag, stages `@getwraith/cli` for npm with `npm stage publish` using the
+`NPM_TOKEN` repository secret, and creates a separate GitHub Release titled
+`Wraith CLI vX.Y.Z` with the standalone `getwraith-cli-X.Y.Z.tgz` package
+attached. Approve the staged version in npm to publish it. Wraith app releases
+use `app-vX.Y.Z` tags and are separate.

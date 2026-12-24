@@ -1,0 +1,15 @@
+3D icons in this directory come from 3dicons.co (v1, open-source set).
+
+Source: https://3dicons.co/
+Author: realvjy / Overlayz Studio
+Repository: https://github.com/realvjy/3dicons
+License: CC0 1.0 Universal (public domain dedication) — https://creativecommons.org/publicdomain/zero/1.0/
+
+Icons are resized to 320x320 WebP for web use and limited to the icons used by empty states.
+Files:
+- rocket-color.webp (Rocket, color)
+- folder-color.webp (Folder, color)
+- file-text-color.webp (File text, color)
+- chart-color.webp (Chart, color)
+- link-color.webp (Link, color)
+- bulb-color.webp (Bulb, color)

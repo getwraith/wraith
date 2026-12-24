@@ -1,0 +1,39 @@
+# TLS edge for hosting Wraith online.
+# Start with: docker compose --profile tls up -d --build
+# Set WRAITH_DOMAIN to your public hostname in .env. Caddy obtains and renews
+# a public certificate automatically (Let's Encrypt) and redirects HTTP to HTTPS.
+
+{$WRAITH_DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	handle /mcp* {
+		reverse_proxy mcp:8765
+	}
+
+	handle /healthz {
+		reverse_proxy mcp:8765
+	}
+
+	handle /docs* {
+		reverse_proxy docs:80
+	}
+
+	handle /assets/* {
+		reverse_proxy docs:80
+	}
+
+	handle /img/* {
+		reverse_proxy docs:80
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

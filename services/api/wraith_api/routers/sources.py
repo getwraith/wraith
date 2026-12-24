@@ -1,0 +1,257 @@
+"""Source, recipe sample and source-run routes."""
+from __future__ import annotations
+
+import datetime
+from typing import Any, Dict, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from wraith_core.models import (
+    OutboxEvent,
+    SampleSnapshot,
+    Source,
+    SourceRevision,
+    utcnow,
+)
+from wraith_api.deps import get_session, record_audit, require_operator_csrf, require_csrf, require_user
+from wraith_api.presenters import iso, next_revision, source_out
+from wraith_api.schemas import SourceIn, SourcePatch
+from wraith_api.validation import validate_recipe, validate_source_fields
+
+
+
+
+def register_source_routes(app: FastAPI) -> None:
+    @app.get("/api/v1/sources")
+    def list_sources(session: Session = Depends(get_session), _=Depends(require_user)):
+        sources = session.scalars(select(Source).order_by(Source.name)).all()
+        return {"sources": [source_out(source) for source in sources]}
+
+    @app.post("/api/v1/sources", status_code=201)
+    def create_source(
+        payload: SourceIn,
+        session: Session = Depends(get_session),
+        actor=Depends(require_operator_csrf),
+    ):
+        validate_recipe(payload.recipe)
+        validate_source_fields(payload.name, payload.base_url, payload.engine, payload.interval_minutes, payload.egress_mode)
+        if session.scalar(select(Source).where(Source.name == payload.name)):
+            raise HTTPException(status_code=409, detail="A source with that name already exists.")
+        source = Source(
+            name=payload.name.strip(),
+            base_url=payload.base_url.strip(),
+            engine=payload.engine,
+            egress_mode=payload.egress_mode,
+            enabled=payload.enabled,
+            interval_minutes=int(payload.interval_minutes),
+            recipe_yaml=payload.recipe,
+            next_run_at=utcnow() + datetime.timedelta(minutes=int(payload.interval_minutes))
+            if payload.interval_minutes and payload.enabled
+            else None,
+        )
+        session.add(source)
+        session.flush()
+        session.add(
+            SourceRevision(
+                source_id=source.id,
+                revision=1,
+                recipe_yaml=payload.recipe,
+                note=payload.note or "Created",
+                author=actor["user"],
+            )
+        )
+        record_audit(session, actor, "source.create", "source", source.id, {"name": source.name, "egress_mode": source.egress_mode})
+        session.commit()
+        session.refresh(source)
+        return {"source": source_out(source)}
+
+    @app.get("/api/v1/sources/{source_id}")
+    def get_source(source_id: int, session: Session = Depends(get_session), _=Depends(require_user)):
+        source = session.get(Source, source_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="Source not found.")
+        revisions = session.scalars(
+            select(SourceRevision)
+            .where(SourceRevision.source_id == source_id)
+            .order_by(SourceRevision.revision.desc())
+        ).all()
+        snapshot = session.scalars(
+            select(SampleSnapshot)
+            .where(SampleSnapshot.source_id == source_id)
+            .order_by(SampleSnapshot.id.desc())
+            .limit(1)
+        ).first()
+        return {
+            "source": source_out(source),
+            "revisions": [
+                {
+                    "revision": rev.revision,
+                    "created_at": iso(rev.created_at),
+                    "note": rev.note,
+                    "author": rev.author,
+                }
+                for rev in revisions
+            ],
+            "sample": {
+                "id": snapshot.id,
+                "created_at": iso(snapshot.created_at),
+                "count": len(snapshot.items or []),
+                "items": (snapshot.items or [])[:30],
+                "route": snapshot.route,
+                "warnings": snapshot.warnings,
+            }
+            if snapshot
+            else None,
+        }
+
+    @app.patch("/api/v1/sources/{source_id}")
+    def update_source(
+        source_id: int,
+        payload: SourcePatch,
+        session: Session = Depends(get_session),
+        actor=Depends(require_operator_csrf),
+    ):
+        source = session.get(Source, source_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="Source not found.")
+        name = payload.name if payload.name is not None else source.name
+        base_url = payload.base_url if payload.base_url is not None else source.base_url
+        engine = payload.engine if payload.engine is not None else source.engine
+        egress_mode = payload.egress_mode if payload.egress_mode is not None else getattr(source, "egress_mode", "tor")
+        interval = payload.interval_minutes if payload.interval_minutes is not None else source.interval_minutes
+        recipe = payload.recipe if payload.recipe is not None else source.recipe_yaml
+        validate_source_fields(name, base_url, engine, interval, egress_mode)
+        if payload.recipe is not None:
+            validate_recipe(recipe)
+        clash = session.scalar(select(Source).where(Source.name == name, Source.id != source_id))
+        if clash:
+            raise HTTPException(status_code=409, detail="A source with that name already exists.")
+        recipe_changed = recipe != source.recipe_yaml
+        source.name = name.strip()
+        source.base_url = base_url.strip()
+        source.engine = engine
+        source.egress_mode = egress_mode
+        source.interval_minutes = int(interval)
+        source.enabled = payload.enabled if payload.enabled is not None else source.enabled
+        source.recipe_yaml = recipe
+        source.next_run_at = (
+            utcnow() + datetime.timedelta(minutes=int(interval))
+            if source.enabled and int(interval) > 0
+            else None
+        )
+        if recipe_changed:
+            revision = next_revision(session, SourceRevision, SourceRevision.source_id, source_id)
+            session.add(
+                SourceRevision(
+                    source_id=source_id,
+                    revision=revision,
+                    recipe_yaml=recipe,
+                    note=payload.note or "Recipe updated",
+                    author=actor["user"],
+                )
+            )
+        record_audit(session, actor, "source.update", "source", source.id, {"name": source.name, "egress_mode": source.egress_mode})
+        session.commit()
+        session.refresh(source)
+        return {"source": source_out(source)}
+
+    @app.delete("/api/v1/sources/{source_id}")
+    def delete_source(source_id: int, session: Session = Depends(get_session), actor=Depends(require_operator_csrf)):
+        source = session.get(Source, source_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="Source not found.")
+        record_audit(session, actor, "source.delete", "source", source.id, {"name": source.name})
+        session.delete(source)
+        session.commit()
+        return {"ok": True}
+
+    @app.post("/api/v1/sources/{source_id}/sample")
+    def save_sample(
+        source_id: int,
+        payload: Dict[str, Any],
+        session: Session = Depends(get_session),
+        actor=Depends(require_operator_csrf),
+    ):
+        """Internal/operator helper to store a sample snapshot for previews."""
+        source = session.get(Source, source_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="Source not found.")
+        items = payload.get("items") or []
+        snapshot = SampleSnapshot(
+            source_id=source_id,
+            url=str(payload.get("url") or source.base_url),
+            items=items,
+            route=payload.get("route"),
+            warnings=payload.get("warnings") or [],
+        )
+        session.add(snapshot)
+        session.commit()
+        session.refresh(snapshot)
+        return {"sample": {"id": snapshot.id, "count": len(items), "created_at": iso(snapshot.created_at)}}
+
+    @app.post("/api/v1/sources/{source_id}/sample/refresh")
+    def refresh_source_sample(
+        source_id: int,
+        session: Session = Depends(get_session),
+        actor=Depends(require_operator_csrf),
+        x_worker_token: Optional[str] = Header(default=None),
+    ):
+        from wraith_worker.executor import execute_source
+
+        source = session.get(Source, source_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="Source not found.")
+        run = execute_source(session, source_id, sample=True)
+        if run.status == "error":
+            raise HTTPException(status_code=502, detail="The source sample could not be refreshed right now.")
+        record_audit(session, actor, "source.sample_refresh", "source", source_id, {"run_id": run.id})
+        snapshot = session.scalars(
+            select(SampleSnapshot)
+            .where(SampleSnapshot.source_id == source_id)
+            .order_by(SampleSnapshot.id.desc())
+            .limit(1)
+        ).first()
+        return {
+            "ok": True,
+            "run_id": run.id,
+            "route": run.route,
+            "count": len(snapshot.items or []) if snapshot else 0,
+            "items": (snapshot.items or [])[:30] if snapshot else [],
+            "warnings": run.warnings,
+        }
+
+    @app.post("/api/v1/sources/{source_id}/egress/check")
+    def check_source_egress(source_id: int, session: Session = Depends(get_session), _=Depends(require_user)):
+        from wraith_worker.egress_resolver import resolve_egress_mode
+
+        source = session.get(Source, source_id)
+        if source is None:
+            raise HTTPException(status_code=404, detail="Source not found.")
+        mode = getattr(source, "egress_mode", None) or "tor"
+        try:
+            client = resolve_egress_mode(session, mode)
+            route = client.select_route()
+            return {
+                "ok": True,
+                "egress_mode": mode,
+                "route_kind": route.kind,
+                "route": route.label if route.kind != "proxy" else "proxy",
+            }
+        except Exception as exc:
+            return {"ok": False, "egress_mode": mode, "error": str(exc)}
+
+    @app.post("/api/v1/sources/{source_id}/run", status_code=202)
+    def trigger_source(source_id: int, session: Session = Depends(get_session), actor=Depends(require_operator_csrf)):
+        if session.get(Source, source_id) is None:
+            raise HTTPException(status_code=404, detail="Source not found.")
+        event = OutboxEvent(
+            topic="run.source",
+            payload={"source_id": source_id, "idempotency_key": f"source:{source_id}:{secrets.token_hex(8)}"},
+        )
+        session.add(event)
+        record_audit(session, actor, "source.run", "source", source_id, {})
+        session.commit()
+        session.refresh(event)
+        return {"ok": True, "outbox_id": event.id, "status": "queued"}

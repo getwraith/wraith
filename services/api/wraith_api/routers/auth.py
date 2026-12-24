@@ -1,0 +1,211 @@
+"""Local and OIDC authentication routes."""
+from __future__ import annotations
+
+import logging
+import secrets
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import RedirectResponse
+from sqlalchemy import select
+
+from wraith_core.auth import SESSION_COOKIE, new_csrf, serializer_for, verify_password
+from wraith_core.models import User, utcnow
+from wraith_core.oidc import (
+    OIDCConfig,
+    OIDCError,
+    authorize_url,
+    check_email_domain,
+    discover,
+    exchange_code,
+    fetch_jwks,
+    pkce_pair,
+    role_from_claims,
+    validate_id_token,
+)
+from wraith_api.deps import record_audit, session_data
+from wraith_api.schemas import LoginRequest
+
+logger = logging.getLogger(__name__)
+STATE_COOKIE = "wraith_oidc_state"
+NONCE_COOKIE = "wraith_oidc_nonce"
+VERIFIER_COOKIE = "wraith_oidc_verifier"
+
+
+def _set_session(request: Request, response: Response, user: User) -> str:
+    csrf = new_csrf()
+    serializer = request.app.state.serializer
+    token = serializer.dumps({"user": user.username, "uid": user.id, "csrf": csrf})
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=request.app.state.admin.max_age,
+        httponly=True,
+        samesite="lax",
+        secure=request.app.state.admin.cookie_secure,
+        path="/",
+    )
+    return csrf
+
+
+def _oidc() -> OIDCConfig:
+    return OIDCConfig.from_env()
+
+
+def register_auth_routes(app: FastAPI) -> None:
+    admin = app.state.admin
+
+    @app.get("/api/v1/auth/providers")
+    def auth_providers():
+        cfg = _oidc()
+        return {
+            "sso_enabled": cfg.enabled,
+            "button_label": cfg.button_label,
+            "local_enabled": True,
+        }
+
+    @app.post("/api/v1/auth/login")
+    def login(payload: LoginRequest, request: Request, response: Response):
+        with request.app.state.session_factory() as session:
+            user = session.scalar(select(User).where(User.username == payload.username.strip()))
+            if (
+                user is None
+                or not user.enabled
+                or user.auth_source != "local"
+                or not user.password_hash
+                or not verify_password(user.password_hash, payload.password)
+            ):
+                raise HTTPException(status_code=401, detail="Invalid username or password.")
+            user.last_login_at = utcnow()
+            record_audit(session, {"uid": user.id, "user": user.username}, "auth.login", "user", user.id, {"method": "local"})
+            session.commit()
+            csrf = _set_session(request, response, user)
+            return {"ok": True, "user": user.username, "role": user.role, "csrf": csrf}
+
+    @app.post("/api/v1/auth/logout")
+    def logout(response: Response):
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return {"ok": True}
+
+    @app.get("/api/v1/auth/session")
+    def auth_session(request: Request):
+        data = session_data(request)
+        if not data.get("user"):
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        with request.app.state.session_factory() as session:
+            user = session.get(User, int(data["uid"])) if data.get("uid") else None
+            if user is None:
+                user = session.scalar(select(User).where(User.username == data["user"]))
+            if user is None or not user.enabled:
+                raise HTTPException(status_code=401, detail="Authentication required.")
+            return {
+                "user": user.username,
+                "uid": user.id,
+                "role": user.role,
+                "display_name": user.display_name or user.username,
+                "csrf": data.get("csrf", ""),
+            }
+
+    @app.get("/api/v1/auth/oidc/login")
+    def oidc_login(request: Request):
+        cfg = _oidc()
+        if not cfg.enabled:
+            raise HTTPException(status_code=404, detail="SSO is not configured.")
+        if not cfg.redirect_uri:
+            raise HTTPException(status_code=503, detail="WRAITH_PUBLIC_URL must be set for SSO.")
+        try:
+            discovery = discover(cfg)
+        except Exception as exc:
+            logger.warning("OIDC discovery failed: %s", exc)
+            raise HTTPException(status_code=502, detail="SSO provider is unavailable.")
+        state = secrets.token_urlsafe(24)
+        nonce = secrets.token_urlsafe(24)
+        verifier, challenge = pkce_pair()
+        response = RedirectResponse(authorize_url(cfg, discovery, state, nonce, challenge), status_code=302)
+        secure = admin.cookie_secure
+        for name, value in ((STATE_COOKIE, state), (NONCE_COOKIE, nonce), (VERIFIER_COOKIE, verifier)):
+            response.set_cookie(name, value, max_age=600, httponly=True, samesite="lax", secure=secure, path="/")
+        return response
+
+    @app.get("/api/v1/auth/oidc/callback")
+    def oidc_callback(request: Request, code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None):
+        cfg = _oidc()
+        if not cfg.enabled:
+            raise HTTPException(status_code=404, detail="SSO is not configured.")
+        if error:
+            return RedirectResponse("/login?sso_error=1", status_code=302)
+        state_cookie = request.cookies.get(STATE_COOKIE)
+        nonce = request.cookies.get(NONCE_COOKIE)
+        verifier = request.cookies.get(VERIFIER_COOKIE)
+        if not code or not state or not state_cookie or not nonce or not verifier or not secrets.compare_digest(state, state_cookie):
+            return RedirectResponse("/login?sso_error=1", status_code=302)
+        try:
+            discovery = discover(cfg)
+            tokens = exchange_code(cfg, discovery, code, verifier)
+            id_token = tokens.get("id_token")
+            if not id_token:
+                raise OIDCError("Provider did not return an ID token.")
+            claims = validate_id_token(cfg, fetch_jwks(discovery), id_token, nonce)
+            check_email_domain(cfg, claims)
+            subject = str(claims.get("sub") or "")
+            if not subject:
+                raise OIDCError("ID token is missing sub.")
+            email = str(claims.get("email") or "").strip()
+            username = str(claims.get("preferred_username") or email.split("@")[0] or "sso-user").strip()[:80]
+            display = str(claims.get("name") or username)[:120]
+        except Exception as exc:
+            logger.warning("OIDC callback failed: %s", exc)
+            return RedirectResponse("/login?sso_error=1", status_code=302)
+
+        with request.app.state.session_factory() as session:
+            user = session.scalar(
+                select(User).where(User.oidc_issuer == cfg.issuer, User.oidc_subject == subject)
+            )
+            if user is None:
+                if not cfg.auto_provision:
+                    return RedirectResponse("/login?sso_error=1", status_code=302)
+                base = username
+                candidate = base
+                suffix = 1
+                while session.scalar(select(User).where(User.username == candidate)):
+                    suffix += 1
+                    candidate = f"{base}-{suffix}"[:80]
+                groups = claims.get(cfg.groups_claim) or []
+                if isinstance(groups, str):
+                    groups = [groups]
+                user = User(
+                    username=candidate,
+                    display_name=display,
+                    email=email or None,
+                    password_hash=None,
+                    role=role_from_claims(cfg, claims),
+                    enabled=True,
+                    auth_source="oidc",
+                    oidc_issuer=cfg.issuer,
+                    oidc_subject=subject,
+                    group_names=[str(group) for group in groups][:50],
+                    created_at=utcnow(),
+                )
+                session.add(user)
+                session.flush()
+                action = "auth.oidc.provision"
+            else:
+                if not user.enabled:
+                    return RedirectResponse("/login?sso_error=1", status_code=302)
+                groups = claims.get(cfg.groups_claim) or []
+                if isinstance(groups, str):
+                    groups = [groups]
+                user.display_name = display or user.display_name
+                user.email = email or user.email
+                user.group_names = [str(group) for group in groups][:50]
+                if cfg.admin_groups or cfg.operator_groups:
+                    user.role = role_from_claims(cfg, claims, existing_role=user.role)
+                action = "auth.oidc.login"
+            user.last_login_at = utcnow()
+            record_audit(session, {"uid": user.id, "user": user.username}, action, "user", user.id, {"method": "oidc"})
+            session.commit()
+            response = RedirectResponse("/", status_code=302)
+            _set_session(request, response, user)
+            for name in (STATE_COOKIE, NONCE_COOKIE, VERIFIER_COOKIE):
+                response.delete_cookie(name, path="/")
+            return response

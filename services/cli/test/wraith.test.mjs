@@ -1,0 +1,444 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  applyJsonClient,
+  callMcpTool,
+  clientConfigPath,
+  deriveMcpUrl,
+  detectClient,
+  parseJsonc,
+  patchJsonc,
+  removeJsonClient,
+  removeJsoncPath,
+  removeMistralToml,
+  removeTomlTable,
+  upsertTomlTable,
+} from "../wraith.mjs";
+
+const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "wraith.mjs");
+
+function run(args, env = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, ...args], {
+      env: { ...process.env, ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("CLI timed out")); }, 15000);
+    child.on("close", (status) => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+    child.on("error", (error) => { clearTimeout(timer); reject(error); });
+  });
+}
+
+async function mockServer() {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+      res.setHeader("content-type", "application/json");
+      if (req.url === "/api/v1/auth/login") {
+        const parsed = JSON.parse(body || "{}");
+        if (parsed.username === "admin" && parsed.password === "correct horse") {
+          res.setHeader("set-cookie", "scraper_session=signed-session; HttpOnly; Path=/");
+          res.end(JSON.stringify({ ok: true, user: "admin", csrf: "csrf-value" }));
+        } else {
+          res.statusCode = 401;
+          res.end(JSON.stringify({ detail: "Invalid username or password." }));
+        }
+        return;
+      }
+      if (req.url === "/api/v1/tokens" && req.method === "POST") {
+        if (req.headers.cookie !== "scraper_session=signed-session" || req.headers["x-csrf-token"] !== "csrf-value") {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ detail: "Invalid CSRF token." }));
+          return;
+        }
+        res.statusCode = 201;
+        res.end(JSON.stringify({ token: "wraith_pat_mock_token_123", record: { id: 1 } }));
+        return;
+      }
+      if (req.url === "/api/v1/health") { res.end(JSON.stringify({ ok: true, service: "wraith-api" })); return; }
+      if (req.url === "/healthz") { res.end(JSON.stringify({ ok: true, service: "wraith-mcp", auth: "account-token" })); return; }
+      if (req.url === "/mcp" && req.method === "POST") {
+        if (req.headers.authorization !== "Bearer wraith_pat_mock_token_123") {
+          res.statusCode = 401;
+          res.end(JSON.stringify({ detail: "Invalid or missing personal MCP token." }));
+          return;
+        }
+        let message = {};
+        try { message = JSON.parse(body || "{}"); } catch { /* ignore */ }
+        if (message.method === "initialize") {
+          res.setHeader("mcp-session-id", "mock-session");
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { serverInfo: { name: "wraith" } } }));
+          return;
+        }
+        if (message.method === "notifications/initialized") { res.statusCode = 202; res.end(); return; }
+        if (message.method === "tools/call") {
+          const name = message.params?.name;
+          const args = message.params?.arguments || {};
+          let payload;
+          if (name === "list_sources") payload = { sources: [{ id: 1, name: "Example", engine: "http", egress_mode: "tor", enabled: true }] };
+          else if (name === "list_jobs") payload = { jobs: [{ id: 7, name: "Jobs", enabled: true, latest_run: { id: 12, status: "success" } }] };
+          else if (name === "run_job") payload = { queued: { ok: true }, run: args.wait ? { id: 13, status: "success", items_found: 5, items_selected: 2 } : null };
+          else if (name === "list_job_results") payload = { job_id: args.job_id, run_id: 12, count: 1, items: [{ title: "Nurse", url: "https://example.com/1", fields: { salary_range: "€ 4.000" } }] };
+          else if (name === "export_job_results") payload = { job_id: args.job_id, run_id: 12, format: args.format, content: args.format === "json" ? "{\"run_id\":12}" : "title,url\nNurse,https://example.com/1\n" };
+          else payload = { ok: false, error: "unknown tool" };
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: JSON.stringify(payload) }] } }));
+          return;
+        }
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { serverInfo: { name: "wraith" } } }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ detail: "Not found." }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  return { server, port, url: `http://127.0.0.1:${port}`, requests };
+}
+
+test("parseJsonc tolerates comments and trailing commas", () => {
+  const parsed = parseJsonc('{\n  // note\n  "mcp": {"servers": {"keep": {"type": "local",},},},\n}');
+  assert.equal(parsed.mcp.servers.keep.type, "local");
+});
+
+test("applyJsonClient merges without dropping unrelated config", () => {
+  const existing = JSON.stringify({ theme: "dark", mcp: { servers: { other: { type: "local" } } } });
+  const result = applyJsonClient("opencode", existing, { url: "http://localhost:8765/mcp", token: "wraith_pat_abc" });
+  const parsed = JSON.parse(result);
+  assert.equal(parsed.theme, "dark");
+  assert.ok(parsed.mcp.servers.other);
+  assert.deepEqual(parsed.mcp.servers.wraith, {
+    type: "remote",
+    url: "http://localhost:8765/mcp",
+    oauth: false,
+    headers: { Authorization: "Bearer wraith_pat_abc" },
+  });
+});
+
+test("client shapes match each provider", () => {
+  const token = "wraith_pat_abc";
+  const url = "https://wraith.example.com/mcp";
+  const desktop = JSON.parse(applyJsonClient("claude-desktop", "", { url, token }));
+  assert.equal(desktop.mcpServers.wraith.type, "http");
+  const vscode = JSON.parse(applyJsonClient("vscode", "", { url, token }));
+  assert.equal(vscode.servers.wraith.url, url);
+  const windsurf = JSON.parse(applyJsonClient("windsurf", "", { url, token }));
+  assert.equal(windsurf.mcpServers.wraith.serverUrl, url);
+  const gemini = JSON.parse(applyJsonClient("gemini", "", { url, token }));
+  assert.equal(gemini.mcpServers.wraith.httpUrl, url);
+});
+
+test("upsertTomlTable is idempotent and preserves other sections", () => {
+  const block = '[mcp_servers.wraith]\nurl = "http://localhost:8765/mcp"\nbearer_token_env_var = "WRAITH_PAT"';
+  const first = upsertTomlTable('model = "x"\n', "[mcp_servers.wraith]", block);
+  const second = upsertTomlTable(first, "[mcp_servers.wraith]", block);
+  assert.equal(second, first);
+  assert.match(second, /model = "x"/);
+  assert.equal((second.match(/\[mcp_servers\.wraith\]/g) || []).length, 1);
+});
+
+test("deriveMcpUrl handles loopback and TLS origins", () => {
+  assert.equal(deriveMcpUrl("http://localhost:3000", {}), "http://localhost:8765/mcp");
+  assert.equal(deriveMcpUrl("https://wraith.example.com", {}), "https://wraith.example.com/mcp");
+  assert.equal(deriveMcpUrl("http://localhost:3100", { WRAITH_MCP_URL: "http://localhost:9999/mcp" }), "http://localhost:9999/mcp");
+});
+
+test("setup mints a token and writes a JSON client config with backup", async (t) => {
+  const { server, url, requests } = await mockServer();
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-"));
+  const configPath = path.join(dir, "opencode.jsonc");
+  fs.writeFileSync(configPath, '{\n  // keep this comment\n  "theme": "dark",\n}\n');
+  const result = await run([
+    "setup", "--client", "opencode", "--config", configPath,
+    "--app-url", url, "--mcp-url", `${url}/mcp`,
+    "--username", "admin", "--password", "correct horse", "--yes",
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Personal token created and stored/);
+  const rawWritten = fs.readFileSync(configPath, "utf8");
+  assert.match(rawWritten, /keep this comment/);
+  const written = parseJsonc(rawWritten);
+  assert.equal(written.theme, "dark");
+  assert.equal(written.mcp.servers.wraith.url, `${url}/mcp`);
+  assert.equal(written.mcp.servers.wraith.headers.Authorization, "Bearer wraith_pat_mock_token_123");
+  assert.ok(!result.stdout.includes("wraith_pat_mock_token_123"));
+  const backups = fs.readdirSync(dir).filter((name) => name.includes(".bak-"));
+  assert.equal(backups.length, 1);
+  const login = requests.find((req) => req.url === "/api/v1/auth/login");
+  const tokenReq = requests.find((req) => req.url === "/api/v1/tokens");
+  assert.equal(JSON.parse(login.body).password, "correct horse");
+  assert.equal(tokenReq.headers.cookie, "scraper_session=signed-session");
+  assert.equal(tokenReq.headers["x-csrf-token"], "csrf-value");
+});
+
+test("setup with --token skips login and --print does not write", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-"));
+  const configPath = path.join(dir, "cursor.json");
+  const result = await run([
+    "setup", "--client", "cursor", "--config", configPath,
+    "--app-url", "http://127.0.0.1:9", "--mcp-url", "https://wraith.example.com/mcp",
+    "--token", "wraith_pat_existing", "--print",
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(configPath), false);
+  assert.match(result.stdout, /"url": "https:\/\/wraith\.example\.com\/mcp"/);
+  const result2 = await run([
+    "setup", "--client", "cursor", "--config", configPath,
+    "--mcp-url", "https://wraith.example.com/mcp",
+    "--token", "wraith_pat_existing", "--yes",
+  ]);
+  assert.equal(result2.status, 0, result2.stderr);
+  const written = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  assert.equal(written.mcpServers.wraith.headers.Authorization, "Bearer wraith_pat_existing");
+});
+
+test("setup codex writes TOML and reports the env export", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-"));
+  const configPath = path.join(dir, "config.toml");
+  const result = await run([
+    "setup", "--client", "codex", "--config", configPath,
+    "--mcp-url", "http://localhost:8765/mcp", "--token", "wraith_pat_toml", "--yes",
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  const written = fs.readFileSync(configPath, "utf8");
+  assert.match(written, /\[mcp_servers\.wraith\]/);
+  assert.match(written, /bearer_token_env_var = "WRAITH_PAT"/);
+  assert.match(result.stdout, /export WRAITH_PAT='wraith_pat_toml'/);
+});
+
+test("status reports healthy app and MCP", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const result = await run(["status", "--app-url", url, "--mcp-url", `${url}/mcp`]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /\[ok\] app/);
+  assert.match(result.stdout, /\[ok\] mcp/);
+  assert.match(result.stdout, /auth: account-token/);
+});
+
+test("setup rejects invalid credentials without writing config", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-"));
+  const configPath = path.join(dir, "cursor.json");
+  const result = await run([
+    "setup", "--client", "cursor", "--config", configPath,
+    "--app-url", url, "--mcp-url", `${url}/mcp`,
+    "--username", "admin", "--password", "wrong", "--yes",
+  ]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Sign-in failed/);
+  assert.equal(fs.existsSync(configPath), false);
+});
+
+
+test("setup reuses an existing token unless --rotate is passed", async (t) => {
+  const { server, url, requests } = await mockServer();
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-"));
+  const configPath = path.join(dir, "cursor.json");
+  const args = [
+    "setup", "--client", "cursor", "--config", configPath,
+    "--app-url", url, "--mcp-url", `${url}/mcp`,
+    "--username", "admin", "--password", "correct horse", "--yes",
+  ];
+  const first = await run(args);
+  assert.equal(first.status, 0, first.stderr);
+  const tokenRequestsAfterFirst = requests.filter((req) => req.url === "/api/v1/tokens").length;
+  assert.equal(tokenRequestsAfterFirst, 1);
+  const second = await run(args);
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /Reusing existing Wraith token/);
+  assert.equal(requests.filter((req) => req.url === "/api/v1/tokens").length, 1);
+  const rotated = await run([...args, "--rotate"]);
+  assert.equal(rotated.status, 0, rotated.stderr);
+  assert.equal(requests.filter((req) => req.url === "/api/v1/tokens").length, 2);
+});
+
+test("status validates a personal MCP token", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const ok = await run(["status", "--app-url", url, "--mcp-url", `${url}/mcp`, "--token", "wraith_pat_mock_token_123"]);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /\[ok\] token: accepted/);
+  const bad = await run(["status", "--app-url", url, "--mcp-url", `${url}/mcp`, "--token", "wraith_pat_wrong"]);
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stdout, /\[fail\] token: rejected/);
+});
+
+
+test("applyJsonClient preserves JSONC comments and formatting in place", () => {
+  const existing = `{
+  // top-level note
+  "theme": "dark",
+  /* servers block */
+  "mcp": {
+    "servers": {
+      "other": { "type": "local" } // keep inline comment
+    }
+  }
+}
+`;
+  const updated = applyJsonClient("opencode", existing, { url: "http://localhost:8765/mcp", token: "wraith_pat_abc" });
+  assert.match(updated, /\/\/ top-level note/);
+  assert.match(updated, /\/\* servers block \*\//);
+  assert.match(updated, /\/\/ keep inline comment/);
+  const parsed = parseJsonc(updated);
+  assert.equal(parsed.theme, "dark");
+  assert.equal(parsed.mcp.servers.other.type, "local");
+  assert.equal(parsed.mcp.servers.wraith.url, "http://localhost:8765/mcp");
+  assert.equal(parsed.$schema, "https://opencode.ai/config.json");
+  // Updating the same client again is idempotent and keeps comments.
+  const again = applyJsonClient("opencode", updated, { url: "https://wraith.example.com/mcp", token: "wraith_pat_def" });
+  assert.match(again, /\/\/ top-level note/);
+  assert.equal((again.match(/"wraith"/g) || []).length, 1);
+  assert.equal(parseJsonc(again).mcp.servers.wraith.headers.Authorization, "Bearer wraith_pat_def");
+});
+
+test("JSONC patch and removal work with trailing commas and nested paths", () => {
+  const existing = '{\n  "a": 1,\n  "wraith": {"x": 1,},\n}\n';
+  const removed = removeJsoncPath(existing, ["wraith"]);
+  assert.equal(parseJsonc(removed).a, 1);
+  assert.equal(parseJsonc(removed).wraith, undefined);
+  const patched = patchJsonc(existing, ["new", "nested"], { ok: true });
+  const parsed = parseJsonc(patched);
+  assert.equal(parsed.new.nested.ok, true);
+  assert.equal(parsed.wraith.x, 1);
+  assert.equal(removed.startsWith("{\n  \"a\": 1"), true);
+});
+
+test("removeJsonClient and TOML removers remove only Wraith entries", () => {
+  const jsonConfig = '{\n  // keep\n  "mcpServers": {\n    "other": {"url": "http://other"},\n    "wraith": {"url": "http://wraith"}\n  }\n}\n';
+  const removedJson = removeJsonClient("cursor", jsonConfig);
+  assert.match(removedJson, /\/\/ keep/);
+  assert.equal(parseJsonc(removedJson).mcpServers.other.url, "http://other");
+  assert.equal(parseJsonc(removedJson).mcpServers.wraith, undefined);
+
+  const toml = 'model = "x"\n\n[mcp_servers.wraith]\nurl = "http://wraith"\n\n[mcp_servers.other]\nurl = "http://other"\n';
+  const withoutWraith = removeTomlTable(toml, "[mcp_servers.wraith]");
+  assert.match(withoutWraith, /model = "x"/);
+  assert.doesNotMatch(withoutWraith, /mcp_servers\.wraith/);
+  assert.match(withoutWraith, /mcp_servers\.other/);
+
+  const mistral = '[[mcp_servers]]\nname = "other"\nurl = "http://other"\n\n[[mcp_servers]]\nname = "wraith"\ntransport = "streamable-http"\n\n[mcp_servers.auth]\ntype = "static"\n';
+  const cleaned = removeMistralToml(mistral);
+  assert.match(cleaned, /name = "other"/);
+  assert.doesNotMatch(cleaned, /name = "wraith"/);
+});
+
+test("client config paths and auto detection are cross-platform", () => {
+  const linuxEnv = { HOME: "/home/u", XDG_CONFIG_HOME: "/home/u/.config" };
+  assert.equal(clientConfigPath("opencode", linuxEnv, "linux"), "/home/u/.config/opencode/opencode.jsonc");
+  assert.equal(clientConfigPath("vscode", linuxEnv, "linux"), "/home/u/.config/Code/User/mcp.json");
+  const macEnv = { HOME: "/Users/u" };
+  assert.equal(clientConfigPath("claude-desktop", macEnv, "darwin"), "/Users/u/Library/Application Support/Claude/claude_desktop_config.json");
+  assert.equal(clientConfigPath("vscode", macEnv, "darwin"), "/Users/u/Library/Application Support/Code/User/mcp.json");
+  const winEnv = { HOME: "C:\\Users\\u", APPDATA: "C:\\Users\\u\\AppData\\Roaming" };
+  assert.equal(clientConfigPath("claude-desktop", winEnv, "win32"), "C:\\Users\\u\\AppData\\Roaming\\Claude\\claude_desktop_config.json");
+  assert.equal(clientConfigPath("vscode", winEnv, "win32"), "C:\\Users\\u\\AppData\\Roaming\\Code\\User\\mcp.json");
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-detect-"));
+  const env = { HOME: dir, XDG_CONFIG_HOME: path.join(dir, "xdg") };
+  assert.equal(detectClient(env, "linux"), "");
+  const cursorPath = clientConfigPath("cursor", env, "linux");
+  fs.mkdirSync(path.dirname(cursorPath), { recursive: true });
+  fs.writeFileSync(cursorPath, "{}");
+  assert.equal(detectClient(env, "linux"), "cursor");
+});
+
+test("callMcpTool uses initialize, session header and tool results", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const data = await callMcpTool(`${url}/mcp`, "wraith_pat_mock_token_123", "list_jobs", {});
+  assert.equal(data.jobs[0].name, "Jobs");
+});
+
+test("operational commands read sources/jobs/results and export via token", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const env = { WRAITH_PAT: "wraith_pat_mock_token_123" };
+  const args = ["--app-url", url, "--mcp-url", `${url}/mcp`];
+  const sources = await run(["sources", ...args], env);
+  assert.equal(sources.status, 0, sources.stderr);
+  assert.match(sources.stdout, /Example/);
+  const jobs = await run(["jobs", "--json", ...args], env);
+  assert.equal(jobs.status, 0, jobs.stderr);
+  assert.equal(JSON.parse(jobs.stdout).jobs[0].id, 7);
+  const results = await run(["results", "7", ...args], env);
+  assert.equal(results.status, 0, results.stderr);
+  assert.match(results.stdout, /Nurse/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-export-"));
+  const outPath = path.join(dir, "results.csv");
+  const exported = await run(["export", "7", "--format", "csv", "--output", outPath, ...args], env);
+  assert.equal(exported.status, 0, exported.stderr);
+  assert.match(fs.readFileSync(outPath, "utf8"), /Nurse,https:\/\/example.com\/1/);
+  const missingToken = await run(["jobs", "--app-url", url, "--mcp-url", `${url}/mcp`], { WRAITH_PAT: "" });
+  assert.notEqual(missingToken.status, 0);
+  assert.match(missingToken.stderr, /personal token is required/i);
+});
+
+test("uninstall removes only the Wraith entry and preserves comments", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-uninstall-"));
+  const configPath = path.join(dir, "opencode.jsonc");
+  fs.writeFileSync(configPath, '{\n  // keep me\n  "theme": "dark",\n  "mcp": {\n    "servers": {\n      "other": {"type": "local"},\n      "wraith": {"type": "remote", "url": "http://wraith"}\n    }\n  }\n}\n');
+  const result = await run(["uninstall", "--client", "opencode", "--config", configPath, "--yes"]);
+  assert.equal(result.status, 0, result.stderr);
+  const text = fs.readFileSync(configPath, "utf8");
+  assert.match(text, /\/\/ keep me/);
+  const parsed = parseJsonc(text);
+  assert.equal(parsed.mcp.servers.other.type, "local");
+  assert.equal(parsed.mcp.servers.wraith, undefined);
+  const backups = fs.readdirSync(dir).filter((name) => name.includes(".bak-"));
+  assert.equal(backups.length, 1);
+});
+
+test("uninstall --print does not write and unknown entry is a no-op", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-uninstall-print-"));
+  const configPath = path.join(dir, "cursor.json");
+  const original = '{\n  "mcpServers": {\n    "other": {"url": "http://other"}\n  }\n}\n';
+  fs.writeFileSync(configPath, original);
+  const result = await run(["uninstall", "--client", "cursor", "--config", configPath, "--print"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(configPath, "utf8"), original);
+});
+
+
+test("setup and uninstall support --client auto with an isolated HOME", async (t) => {
+  const { server, url, requests } = await mockServer();
+  t.after(() => server.close());
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-auto-"));
+  const env = { HOME: homeDir, XDG_CONFIG_HOME: path.join(homeDir, "xdg") };
+  const opencodePath = clientConfigPath("opencode", env, process.platform);
+  fs.mkdirSync(path.dirname(opencodePath), { recursive: true });
+  fs.writeFileSync(opencodePath, '{\n  // auto detected\n  "theme": "dark"\n}\n');
+  const setup = await run([
+    "setup", "--client", "auto", "--app-url", url, "--mcp-url", `${url}/mcp`,
+    "--username", "admin", "--password", "correct horse", "--yes",
+  ], env);
+  assert.equal(setup.status, 0, setup.stderr);
+  assert.match(setup.stdout, /Detected OpenCode/);
+  assert.equal(requests.filter((req) => req.url === "/api/v1/tokens").length, 1);
+  const written = fs.readFileSync(opencodePath, "utf8");
+  assert.match(written, /auto detected/);
+  assert.equal(parseJsonc(written).mcp.servers.wraith.url, `${url}/mcp`);
+  const removed = await run(["uninstall", "--client", "auto", "--yes"], env);
+  assert.equal(removed.status, 0, removed.stderr);
+  const cleaned = fs.readFileSync(opencodePath, "utf8");
+  assert.match(cleaned, /auto detected/);
+  assert.equal(parseJsonc(cleaned).mcp.servers.wraith, undefined);
+});

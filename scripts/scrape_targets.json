@@ -1,0 +1,261 @@
+{
+  "workflow": "version: 1\ninputs:\n  max_items: 20\nsteps:\n  - id: drop_empty_titles\n    type: filter\n    when: \"{{ item.title | length > 0 }}\"\n  - id: dedupe_by_url\n    type: dedupe\n    by: [url]\n  - id: cap\n    type: limit\n    max: \"{{ inputs.max_items }}\"\n",
+  "targets": [
+    {
+      "slug": "quotes-static",
+      "name": "Quotes (static)",
+      "kind": "static HTML list",
+      "base_url": "https://quotes.toscrape.com/",
+      "engine": "http",
+      "recipe": {
+        "steps": [
+          {
+            "action": "goto",
+            "url": "/"
+          },
+          {
+            "action": "wait_for",
+            "selector": "div.quote"
+          }
+        ],
+        "extract": {
+          "item": "div.quote",
+          "fields": {
+            "title": "span.text",
+            "content": "span.text",
+            "author": "small.author",
+            "tags": "div.tags"
+          },
+          "max_items": 10
+        }
+      },
+      "min_items": 10,
+      "expect_fields": [
+        "author"
+      ]
+    },
+    {
+      "slug": "quotes-js",
+      "name": "Quotes (JS-rendered)",
+      "kind": "client-rendered list",
+      "base_url": "https://quotes.toscrape.com/js/",
+      "engine": "browser",
+      "recipe": {
+        "steps": [
+          {
+            "action": "goto",
+            "url": "/"
+          },
+          {
+            "action": "wait_for",
+            "selector": "div.quote"
+          }
+        ],
+        "extract": {
+          "item": "div.quote",
+          "fields": {
+            "title": "span.text",
+            "content": "span.text",
+            "author": "small.author",
+            "tags": "div.tags"
+          },
+          "max_items": 10
+        }
+      },
+      "min_items": 10,
+      "expect_fields": [
+        "author"
+      ]
+    },
+    {
+      "slug": "countries-table",
+      "name": "Countries table",
+      "kind": "static table",
+      "base_url": "https://scrapethissite.com/",
+      "engine": "http",
+      "recipe": {
+        "steps": [
+          {
+            "action": "goto",
+            "url": "/pages/simple/"
+          },
+          {
+            "action": "wait_for",
+            "selector": "div.country"
+          }
+        ],
+        "extract": {
+          "item": "div.country",
+          "fields": {
+            "title": "h3.country-name",
+            "content": "span.country-capital",
+            "capital": "span.country-capital",
+            "population": "span.country-population"
+          },
+          "max_items": 25
+        }
+      },
+      "min_items": 20,
+      "expect_fields": [
+        "capital",
+        "population"
+      ]
+    },
+    {
+      "slug": "hacker-news",
+      "name": "Hacker News",
+      "kind": "link feed",
+      "base_url": "https://news.ycombinator.com/",
+      "engine": "http",
+      "recipe": {
+        "steps": [
+          {
+            "action": "goto",
+            "url": "/"
+          },
+          {
+            "action": "wait_for",
+            "selector": "tr.athing"
+          }
+        ],
+        "extract": {
+          "item": "tr.athing",
+          "fields": {
+            "title": "span.titleline a",
+            "url": "span.titleline a@href",
+            "content": "span.titleline a",
+            "rank": "span.rank"
+          },
+          "max_items": 20
+        }
+      },
+      "min_items": 15,
+      "expect_fields": []
+    },
+    {
+      "slug": "json-posts",
+      "name": "JSON posts API",
+      "kind": "JSON API",
+      "base_url": "https://jsonplaceholder.typicode.com/",
+      "engine": "http",
+      "recipe": {
+        "json": {
+          "url": "/posts",
+          "items": "",
+          "fields": {
+            "title": "title",
+            "content": "body",
+            "url": "/posts/{id}",
+            "userId": "userId"
+          },
+          "max_items": 20
+        }
+      },
+      "min_items": 20,
+      "expect_fields": [
+        "userId"
+      ]
+    },
+    {
+      "slug": "ecommerce-static",
+      "name": "Ecommerce catalogue",
+      "kind": "static product grid",
+      "base_url": "https://www.scrapingcourse.com/ecommerce/",
+      "engine": "http",
+      "recipe": {
+        "steps": [
+          {
+            "action": "goto",
+            "url": "."
+          },
+          {
+            "action": "wait_for",
+            "selector": "li.product"
+          }
+        ],
+        "extract": {
+          "item": "li.product",
+          "fields": {
+            "title": "h2",
+            "url": "a@href",
+            "content": ".price",
+            "price": ".price"
+          },
+          "max_items": 20
+        }
+      },
+      "min_items": 10,
+      "expect_fields": [
+        "price"
+      ]
+    },
+    {
+      "slug": "ecommerce-browser",
+      "name": "Ecommerce test site",
+      "kind": "JS product grid",
+      "base_url": "https://webscraper.io/test-sites/e-commerce/allinone",
+      "engine": "browser",
+      "recipe": {
+        "steps": [
+          {
+            "action": "goto",
+            "url": "."
+          },
+          {
+            "action": "wait_for",
+            "selector": "div.thumbnail"
+          }
+        ],
+        "extract": {
+          "item": "div.thumbnail",
+          "fields": {
+            "title": ".title",
+            "url": "a.title@href",
+            "content": ".description",
+            "price": ".price",
+            "reviews": ".review-count"
+          },
+          "max_items": 20
+        }
+      },
+      "min_items": 2,
+      "expect_fields": [
+        "price"
+      ]
+    },
+    {
+      "slug": "spa-web-table",
+      "name": "SPA web table",
+      "kind": "React SPA table",
+      "base_url": "https://demoqa.com/webtables",
+      "engine": "browser",
+      "recipe": {
+        "steps": [
+          {
+            "action": "goto",
+            "url": "."
+          },
+          {
+            "action": "wait_for",
+            "selector": "table tbody tr"
+          }
+        ],
+        "extract": {
+          "item": "table tbody tr",
+          "fields": {
+            "title": "td:nth-child(1)",
+            "content": "td:nth-child(2)",
+            "email": "td:nth-child(4)",
+            "salary": "td:nth-child(5)",
+            "department": "td:nth-child(6)"
+          },
+          "max_items": 20
+        }
+      },
+      "min_items": 1,
+      "expect_fields": [
+        "email"
+      ]
+    }
+  ]
+}

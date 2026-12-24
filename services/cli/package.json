@@ -1,0 +1,41 @@
+{
+  "name": "@getwraith/cli",
+  "version": "0.0.1",
+  "description": "Companion CLI for Wraith: mint personal MCP tokens, configure MCP clients and run jobs.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getwraith/wraith.git",
+    "directory": "services/cli"
+  },
+  "homepage": "https://github.com/getwraith/wraith/tree/main/services/cli#readme",
+  "bugs": {
+    "url": "https://github.com/getwraith/wraith/issues"
+  },
+  "keywords": [
+    "wraith",
+    "mcp",
+    "scraping",
+    "cli"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "bin": {
+    "wraith": "bin/wraith.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check-package": "node scripts/verify-package.mjs",
+    "prepublishOnly": "node scripts/verify-package.mjs"
+  },
+  "files": [
+    "bin",
+    "wraith.mjs",
+    "README.md"
+  ]
+}

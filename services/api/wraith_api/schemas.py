@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class SourceIn(BaseModel):
+    name: str
+    base_url: str
+    recipe: str
+    engine: str = "http"
+    egress_mode: str = "tor"
+    interval_minutes: int = 0
+    enabled: bool = True
+    note: str = ""
+
+
+class SourcePatch(BaseModel):
+    name: Optional[str] = None
+    base_url: Optional[str] = None
+    recipe: Optional[str] = None
+    engine: Optional[str] = None
+    egress_mode: Optional[str] = None
+    interval_minutes: Optional[int] = None
+    enabled: Optional[bool] = None
+    note: str = ""
+
+
+class WorkflowValidateIn(BaseModel):
+    workflow: str
+
+
+class WorkflowPreviewIn(BaseModel):
+    workflow: str
+    source_ids: List[int] = Field(min_length=1)
+    inputs: Dict[str, Any] = Field(default_factory=dict)
+    sample_limit: int = Field(default=100, ge=1, le=500)
+
+
+class JobIn(BaseModel):
+    name: str
+    description: str = ""
+    source_ids: List[int] = Field(min_length=1)
+    workflow: str
+    channel_ids: List[int] = Field(default_factory=list)
+    dispatch_mode: str = "inherit"
+    interval_minutes: int = 0
+    enabled: bool = True
+    note: str = ""
+
+
+class JobPatch(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    source_ids: Optional[List[int]] = None
+    workflow: Optional[str] = None
+    channel_ids: Optional[List[int]] = None
+    dispatch_mode: Optional[str] = None
+    interval_minutes: Optional[int] = None
+    enabled: Optional[bool] = None
+    note: str = ""
+
+
+class ChannelIn(BaseModel):
+    name: str
+    type: str = "webhook"
+    url: str
+    mode: str = "digest"
+    enabled: bool = True
+
+
+class UserIn(BaseModel):
+    username: str
+    password: str
+    display_name: str = ""
+    email: Optional[str] = None
+    role: str = "viewer"
+
+
+class UserPatch(BaseModel):
+    display_name: Optional[str] = None
+    email: Optional[str] = None
+    role: Optional[str] = None
+    enabled: Optional[bool] = None
+    password: Optional[str] = None
+
+
+class TokenIn(BaseModel):
+    label: str = ""
+    role_override: Optional[str] = None
+
+
+class ProxyIn(BaseModel):
+    name: str
+    protocol: str = "http"
+    host: str
+    port: int
+    username: Optional[str] = None
+    password: Optional[str] = None
+    enabled: bool = True
+
+
+class ProxyPatch(BaseModel):
+    name: Optional[str] = None
+    protocol: Optional[str] = None
+    host: Optional[str] = None
+    port: Optional[int] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    enabled: Optional[bool] = None
+
+
+class ProbeRecipeIn(BaseModel):
+    url: str
+    recipe: str
+    engine: str = "http"
+    egress_mode: str = "tor"
+
+
+class InspectDomIn(BaseModel):
+    url: str
+    selector: str
+    render: bool = False
+    egress_mode: str = "tor"
+    wait_ms: int = 1500
