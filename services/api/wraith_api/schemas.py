@@ -10,6 +10,33 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class SetupInviteIn(BaseModel):
+    email: Optional[str] = None
+    role: str = "operator"
+
+
+class SetupIn(BaseModel):
+    workspace_name: str = "Wraith"
+    username: str
+    display_name: str = ""
+    email: Optional[str] = None
+    password: str
+    setup_token: Optional[str] = None
+    invites: List[SetupInviteIn] = Field(default_factory=list)
+
+
+class InviteCreateIn(BaseModel):
+    email: Optional[str] = None
+    role: str = "viewer"
+    expires_days: int = 7
+
+
+class InviteAcceptIn(BaseModel):
+    username: str
+    display_name: str = ""
+    password: str
+
+
 class SourceIn(BaseModel):
     name: str
     base_url: str
@@ -99,6 +126,10 @@ class UserPatch(BaseModel):
     enabled: Optional[bool] = None
     password: Optional[str] = None
     permissions: Optional[List[str]] = None
+
+
+class HandoverIn(BaseModel):
+    to_user_id: Optional[int] = None
 
 
 class TokenIn(BaseModel):

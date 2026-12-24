@@ -79,10 +79,9 @@ def load_admin_config() -> AdminConfig:
         )
         password_hash = hash_password("admin")
     else:
-        raise AuthConfigError(
-            "Set ADMIN_PASSWORD (or ADMIN_PASSWORD_HASH) before starting the "
-            "Wraith. For a local throwaway instance set WRAITH_INSECURE_DEFAULT=1."
-        )
+        # No legacy bootstrap admin configured: the first-run wizard creates
+        # the first admin account instead.
+        password_hash = ""
 
     secret = os.getenv("SESSION_SECRET")
     if not secret:
@@ -214,6 +213,8 @@ def ensure_bootstrap_admin(factory, admin: AdminConfig) -> None:
     from sqlalchemy import func, select
     from wraith_core.models import User
 
+    if not admin.password_hash:
+        return
     with factory() as session:
         count = session.scalar(select(func.count()).select_from(User))
         if count and count > 0:

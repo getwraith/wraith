@@ -22,6 +22,7 @@ def source_out(source: Source) -> Dict[str, Any]:
     return {
         "id": source.id,
         "name": source.name,
+        "owner_id": getattr(source, "owner_id", None),
         "base_url": source.base_url,
         "engine": source.engine,
         "egress_mode": getattr(source, "egress_mode", "tor") or "tor",
@@ -43,6 +44,7 @@ def job_out(job: Job, session: Session) -> Dict[str, Any]:
     return {
         "id": job.id,
         "name": job.name,
+        "owner_id": getattr(job, "owner_id", None),
         "description": job.description,
         "enabled": job.enabled,
         "interval_minutes": job.interval_minutes,

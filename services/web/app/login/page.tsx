@@ -15,11 +15,15 @@ export default function LoginPage() {
   const [nextPath, setNextPath] = useState("/");
   useEffect(() => {
     fetch("/api/v1/auth/providers").then((r) => r.json()).then(setSso).catch(() => setSso(null));
+    fetch("/api/v1/setup/status")
+      .then((r) => r.json())
+      .then((status) => { if (status?.needs_setup) router.replace("/setup"); })
+      .catch(() => {});
     const params = new URLSearchParams(window.location.search);
     setSsoError(params.has("sso_error"));
     const next = params.get("next") || "/";
     setNextPath(next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/");
-  }, []);
+  }, [router]);
   return (
     <div className="login-page">
       <div className="login-card">

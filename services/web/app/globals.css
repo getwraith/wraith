@@ -696,3 +696,34 @@ p { text-wrap: pretty; }
   .channel-actions { max-width: none; justify-content: flex-start; }
   .delivery-log-tools { flex-wrap: wrap; }
 }
+
+/* ---- First-run setup wizard and invites ---- */
+.setup-page { min-height: 100vh; display: grid; place-items: center; padding: 28px 18px; background: radial-gradient(900px 500px at 15% -10%, rgba(62,217,198,.12), transparent 60%), var(--bg); }
+.setup-card { width: min(100%, 660px); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 16px; padding: 28px; box-shadow: 0 24px 70px rgba(0,0,0,.5); display: grid; gap: 1rem; }
+.setup-card .login-brand { margin-bottom: .15rem; }
+.setup-steps { display: flex; flex-wrap: wrap; gap: .4rem; }
+.setup-step { display: inline-flex; align-items: center; gap: .38rem; font: 500 .68rem var(--mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: .32rem .6rem; border: 1px solid var(--line); border-radius: 999px; }
+.setup-step span { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--surface-2); color: var(--muted); font-size: .64rem; }
+.setup-step.active { color: var(--accent-bright); border-color: rgba(62,217,198,.4); background: rgba(62,217,198,.07); }
+.setup-step.active span { background: var(--accent-bright); color: #051314; }
+.setup-step.done { color: var(--ok); border-color: rgba(114,230,176,.3); }
+.setup-form label, .setup-invite-row label { display: grid; gap: .28rem; font-size: .76rem; color: var(--ink-2); }
+.setup-form input, .setup-form select { width: 100%; }
+.setup-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
+.setup-sso-card { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .8rem .9rem; border: 1px solid rgba(62,217,198,.28); border-radius: 10px; background: rgba(62,217,198,.05); }
+.setup-sso-card p { margin: .25rem 0 0; }
+.setup-invites { display: grid; gap: .55rem; }
+.setup-invite-row { display: grid; grid-template-columns: minmax(0, 1fr) 120px auto; gap: .55rem; align-items: end; padding: .65rem; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-3); }
+.setup-invite-row input, .setup-invite-row select { width: 100%; }
+.setup-actions { justify-content: space-between; align-items: center; margin-top: .25rem; }
+.setup-created-invites { display: grid; gap: .55rem; }
+.setup-link { display: flex; justify-content: space-between; align-items: center; gap: .8rem; padding: .65rem .75rem; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-3); }
+.setup-link .mono { margin-top: .2rem; overflow-wrap: anywhere; }
+.setup-loading { display: grid; place-items: center; gap: .6rem; padding: 1.2rem 0; }
+.setup-invite-card label { display: grid; gap: .28rem; font-size: .76rem; color: var(--ink-2); }
+.setup-invite-card input { width: 100%; }
+@media (max-width: 620px) {
+  .setup-grid, .setup-invite-row { grid-template-columns: 1fr; }
+  .setup-sso-card, .setup-link { flex-direction: column; align-items: flex-start; }
+  .setup-card { padding: 20px; }
+}

@@ -41,6 +41,7 @@ def register_source_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=409, detail="A source with that name already exists.")
         source = Source(
             name=payload.name.strip(),
+            owner_id=actor.get("uid") if isinstance(actor.get("uid"), int) else None,
             base_url=payload.base_url.strip(),
             engine=payload.engine,
             egress_mode=payload.egress_mode,

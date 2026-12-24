@@ -65,14 +65,17 @@ mkdir wraith && cd wraith
 curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/compose.release.yaml -o compose.yaml
 curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/.env.example -o .env
 # Edit .env and set unique local values for at least:
-# ADMIN_PASSWORD, SESSION_SECRET, WRAITH_INTERNAL_TOKEN, POSTGRES_PASSWORD, TOR_CONTROL_PASSWORD
+# SESSION_SECRET, WRAITH_INTERNAL_TOKEN, POSTGRES_PASSWORD, TOR_CONTROL_PASSWORD
+# Optional for internet-facing first start: WRAITH_SETUP_TOKEN
 docker compose up -d
 ```
 
-Open [http://localhost:3000](http://localhost:3000) and sign in with
-`ADMIN_USERNAME` / `ADMIN_PASSWORD`. Documentation is served at
+Open [http://localhost:3000](http://localhost:3000) and complete the first-run
+setup wizard to create the workspace, first admin account and optional team
+invitations — or continue with SSO if OIDC is configured. Legacy deployments can
+still set `ADMIN_PASSWORD` to auto-create the admin. Documentation is served at
 [http://localhost:3001/docs/](http://localhost:3001/docs/). Pin a release with
-`WRAITH_VERSION=app-v0.0.3` in `.env` or let Compose use `latest`.
+`WRAITH_VERSION=app-v0.1.0` in `.env` or let Compose use `latest`.
 
 ### Install the CLI and connect an agent
 
@@ -207,7 +210,7 @@ minted tokens for JSON clients.
 - **Jobs** — workflows, manual runs (reprocessing existing job items by default; scheduled runs stay incremental), previews with full sample content and timestamps, a results timeline graph in the job header, run history with selected results and CSV/JSON export, retry/cancel controls, delivery channels, revisions.
 - **Results** (with **Runs** tab) — results grouped by job with per-job detail pages: an interactive table (search, source filter, sortable columns, pagination, expandable rows) plus CSV/JSON export.
 - **Delivery** — HTTPS-only webhook/Slack/Discord destinations with encrypted URLs, one-time HMAC signing secrets, test/pause/rotate/edit/delete controls, per-channel health, and a filterable delivery log with attempts, payload size, duration, sanitized errors and manual retry. See [Channels & delivery](services/docs/content/delivery.md).
-- **Settings** — account, personal MCP tokens, team users with roles and per-user permissions, proxy pool, audit log.
+- **Settings** — workspace/account, personal MCP tokens, team users with roles and per-user permissions, team invitation links, ownership handover/delete, proxy pool, audit log.
 
 Per-source egress options: **Tor** (default, anonymous, fails closed),
 **Vetted proxy pool** (operator-supplied proxies only; fails closed), or
@@ -228,6 +231,7 @@ and [workflows & jobs](services/docs/content/workflow-language.md).
 
 Start at [`services/docs/content/index.md`](services/docs/content/index.md):
 
+- [First-time setup](services/docs/content/setup.md) — setup wizard, team invites, SSO claiming, ownership handover
 - [Connect an agent](services/docs/content/mcp.md)
 - [Team, SSO and access](services/docs/content/team-and-access.md) — roles, OIDC SSO, tokens, egress, proxy pool
 - [Recipes & fields](services/docs/content/extracting-fields.md)

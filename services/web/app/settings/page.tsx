@@ -23,6 +23,10 @@ export default function SettingsPage() {
   const [mcp, setMcp] = useState<any>(null);
   const [providers, setProviders] = useState<any>(null);
   const [users, setUsers] = useState<any[]>([]);
+  const [invites, setInvites] = useState<any[]>([]);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState("operator");
+  const [newInvite, setNewInvite] = useState<any>(null);
   const [permissionDrafts, setPermissionDrafts] = useState<Record<number, string[]>>({});
   const [proxies, setProxies] = useState<any[]>([]);
   const [tokens, setTokens] = useState<any[]>([]);
@@ -47,12 +51,14 @@ export default function SettingsPage() {
     const t = await api<any>("/api/v1/tokens").catch(() => ({ tokens: [] }));
     setTokens(t.tokens || []);
     if (s?.role === "admin") {
-      const [u, px, a] = await Promise.all([
+      const [u, px, a, inv] = await Promise.all([
         api<any>("/api/v1/users").catch(() => ({ users: [] })),
         api<any>("/api/v1/proxies").catch(() => ({ proxies: [] })),
         api<any>("/api/v1/audit?limit=30").catch(() => ({ events: [] })),
+        api<any>("/api/v1/invites").catch(() => ({ invites: [] })),
       ]);
       setUsers(u.users || []);
+      setInvites(inv.invites || []);
       setPermissionDrafts(Object.fromEntries((u.users || []).map((user: any) => [user.id, user.effective_permissions || []])));
       setProxies(px.proxies || []); setAudit(a.events || []);
     }
@@ -96,6 +102,7 @@ export default function SettingsPage() {
             <section className="panel">
               <div className="panel-head"><h2>Account</h2></div>
               <p className="small">Signed in as <strong>{session?.display_name || session?.user}</strong> <span className="muted">({session?.user})</span></p>
+              <p className="small muted">Workspace: <strong>{session?.workspace_name || "Wraith"}</strong></p>
               <p className="muted small">Role: <span className="role-tag">{session?.role}</span> · shared team workspace, no per-user quotas or data isolation.</p>
               {Array.isArray(session?.permissions) && (
                 <div className="permission-tags">
@@ -176,6 +183,21 @@ export default function SettingsPage() {
                         }, "User permissions reset to role defaults.")}
                         onRole={(role) => run(async () => { await api(`/api/v1/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ role }) }); }, "User role updated.")}
                         onToggleEnabled={() => run(async () => { await api(`/api/v1/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !user.enabled }) }); }, user.enabled ? "User disabled." : "User enabled.")}
+                        onHandover={() => run(async () => {
+                          const result = await api<any>(`/api/v1/users/${user.id}/handover`, { method: "POST", body: JSON.stringify({}) });
+                          const t = result.transferred || {};
+                          setNotice(`Transferred ${t.sources || 0} source(s), ${t.jobs || 0} job(s), ${t.channels || 0} channel(s) to you.`);
+                        })}
+                        onDelete={() => {
+                          const owned = user.owned || {};
+                          const total = (owned.sources || 0) + (owned.jobs || 0) + (owned.channels || 0);
+                          if (!confirm(`Delete ${user.username}?${total ? ` Their ${total} owned resource(s) will be handed over to you.` : ""}`)) return;
+                          run(async () => {
+                            const result = await api<any>(`/api/v1/users/${user.id}`, { method: "DELETE" });
+                            const t = result.transferred || {};
+                            if (result.to_user) setNotice(`User deleted. Transferred ${t.sources || 0} source(s), ${t.jobs || 0} job(s), ${t.channels || 0} channel(s) to ${result.to_user}.`);
+                          }, user.enabled ? "User deleted and resources handed over." : "User deleted and resources handed over.");
+                        }}
                       />
                     ))}
                   </tbody>
@@ -190,6 +212,44 @@ export default function SettingsPage() {
                     setUserForm({ username: "", display_name: "", password: "", role: "viewer" });
                   }, "User created.")}>Add user</button>
                 </div>
+              </section>
+
+              <section className="panel">
+                <div className="panel-head"><h2>Team invitations</h2><span className="panel-note">{invites.filter((i) => i.active).length} active</span></div>
+                <p className="muted small">Invite links can be accepted locally or matched by verified email when teammates sign in with SSO. {providers?.sso_enabled ? "SSO is enabled; invited emails receive their invited role on first SSO sign-in." : "SSO is not configured; invitees create a local account with the invited role."}</p>
+                <div className="inline-form">
+                  <label>Email (optional)<input type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} placeholder="teammate@example.com" /></label>
+                  <label>Role<select value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}><option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option></select></label>
+                  <button className="btn primary" disabled={busy} onClick={() => run(async () => {
+                    const data = await api<any>("/api/v1/invites", { method: "POST", body: JSON.stringify({ email: inviteEmail || null, role: inviteRole }) });
+                    setNewInvite(data); setInviteEmail("");
+                  }, "Invitation created.")}>Create invite link</button>
+                </div>
+                {newInvite && (
+                  <div className="secret-panel" style={{ marginTop: ".7rem", padding: ".65rem .75rem", border: "1px solid rgba(231,179,90,.35)", borderRadius: 8 }}>
+                    <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: ".6rem", flexWrap: "wrap" }}>
+                      <span className="small">Copy this one-time invite link now:</span>
+                      <button className="btn btn-small" onClick={() => { navigator.clipboard?.writeText(newInvite.url); }}>Copy link</button>
+                    </div>
+                    <div className="mono small" style={{ marginTop: ".4rem", overflowWrap: "anywhere" }}>{newInvite.url}</div>
+                  </div>
+                )}
+                {invites.length > 0 && (
+                  <table className="table" style={{ marginTop: ".8rem" }}>
+                    <thead><tr><th>Invite</th><th>Role</th><th>Status</th><th>Expires</th><th></th></tr></thead>
+                    <tbody>
+                      {invites.map((invite) => (
+                        <tr key={invite.id}>
+                          <td>{invite.email || <span className="muted">Open link</span>}{invite.accepted_by && <div className="small muted">accepted by {invite.accepted_by}</div>}</td>
+                          <td className="small">{invite.role}</td>
+                          <td><span className={`badge ${invite.active ? "green" : ""}`}>{invite.used_at ? "used" : invite.active ? "active" : "expired"}</span></td>
+                          <td className="small muted">{formatDateTime(invite.expires_at)}</td>
+                          <td>{invite.active && <button className="btn btn-small" disabled={busy} onClick={() => run(async () => { await api(`/api/v1/invites/${invite.id}`, { method: "DELETE" }); if (newInvite?.invite?.id === invite.id) setNewInvite(null); }, "Invitation revoked.")}>Revoke</button>}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </section>
 
               <section className="panel">
@@ -262,6 +322,8 @@ function UserRows({
   onReset,
   onRole,
   onToggleEnabled,
+  onHandover,
+  onDelete,
 }: {
   user: any;
   busy: boolean;
@@ -272,8 +334,12 @@ function UserRows({
   onReset: () => void;
   onRole: (role: string) => void;
   onToggleEnabled: () => void;
+  onHandover: () => void;
+  onDelete: () => void;
 }) {
   const custom = Array.isArray(user.permissions);
+  const owned = user.owned || {};
+  const ownedTotal = (owned.sources || 0) + (owned.jobs || 0) + (owned.channels || 0);
   return (
     <>
       <tr>
@@ -281,6 +347,7 @@ function UserRows({
           {user.display_name || user.username}
           <div className="small muted mono">{user.username}{user.email ? ` · ${user.email}` : ""}</div>
           {user.group_names?.length > 0 && <div className="small muted">SSO groups: {user.group_names.join(", ")}</div>}
+          {ownedTotal > 0 && <div className="small muted">Owns {owned.sources || 0} source{owned.sources === 1 ? "" : "s"} · {owned.jobs || 0} job{owned.jobs === 1 ? "" : "s"} · {owned.channels || 0} channel{owned.channels === 1 ? "" : "s"}</div>}
         </td>
         <td>
           <select aria-label={`Role for ${user.username}`} value={user.role} disabled={busy || isSelf} onChange={(e) => onRole(e.target.value)}>
@@ -290,7 +357,15 @@ function UserRows({
         </td>
         <td className="small muted">{user.auth_source}</td>
         <td><span className={`badge ${user.enabled ? "green" : ""}`}>{user.enabled ? "active" : "disabled"}</span></td>
-        <td>{!isSelf && <button className="btn btn-small" disabled={busy} onClick={onToggleEnabled}>{user.enabled ? "Disable" : "Enable"}</button>}</td>
+        <td>
+          {!isSelf && (
+            <div className="row" style={{ flexWrap: "wrap", gap: ".35rem" }}>
+              <button className="btn btn-small" disabled={busy} onClick={onToggleEnabled}>{user.enabled ? "Disable" : "Enable"}</button>
+              {user.enabled && ownedTotal > 0 && <button className="btn btn-small" disabled={busy} onClick={onHandover} title="Transfer this user's sources, jobs and channels to you">Transfer to me</button>}
+              <button className="btn btn-small danger" disabled={busy} onClick={onDelete}>Delete</button>
+            </div>
+          )}
+        </td>
       </tr>
       <tr className="permission-row">
         <td colSpan={5}>

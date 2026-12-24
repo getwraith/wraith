@@ -14,17 +14,19 @@ required to use it.
    mkdir wraith && cd wraith
    curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/compose.release.yaml -o compose.yaml
    curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/.env.example -o .env
-   # Set unique values in .env: ADMIN_PASSWORD, SESSION_SECRET,
-   # WRAITH_INTERNAL_TOKEN, POSTGRES_PASSWORD, TOR_CONTROL_PASSWORD
+   # Set unique values in .env: SESSION_SECRET, WRAITH_INTERNAL_TOKEN,
+   # POSTGRES_PASSWORD, TOR_CONTROL_PASSWORD
    docker compose up -d
    # online with automatic HTTPS:
    # docker compose --profile tls up -d
    ```
 
-   Open [http://localhost:3000](http://localhost:3000) and sign in with
-   `ADMIN_USERNAME` / `ADMIN_PASSWORD`. Docs are at
+   Open [http://localhost:3000](http://localhost:3000) and complete the
+   first-run setup wizard to create the workspace, first admin account and
+   optional team invitations — or continue with SSO if OIDC is configured. See
+   [First-time setup](setup.md). Docs are at
    [http://localhost:3001/docs/](http://localhost:3001/docs/). Pin a release
-   with `WRAITH_VERSION=app-v0.0.3` in `.env` or use `latest`.
+   with `WRAITH_VERSION=app-v0.1.0` in `.env` or use `latest`.
 
 2. **Install the CLI and connect an agent.**
 
@@ -68,6 +70,7 @@ the operator-supplied proxy pool, see [Team, SSO and access](team-and-access.md)
 
 | Guide | What it covers |
 |---|---|
+| [First-time setup](setup.md) | Wizard, first admin, team invitations, SSO claiming, ownership and offboarding |
 | [Connect an agent](mcp.md) | Remote MCP endpoint, personal tokens, client setup and HTTPS hosting |
 | [Team, SSO and access](team-and-access.md) | Roles, OIDC SSO, personal tokens, per-source egress, proxy pool and audit log |
 | [Recipes & fields](extracting-fields.md) | Source recipes, CSS/JSON extraction, custom fields, transforms and exports |
