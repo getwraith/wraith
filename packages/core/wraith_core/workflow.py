@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
+from wraith_core.errors import public_error
 from wraith_core.items import CORE_FIELDS, Item
 from wraith_core.sandbox import (
     SandboxError,
@@ -377,7 +378,9 @@ def _run_steps(
                             analysis = analyzer(item, options) or {}
                         except Exception as exc:
                             failed += 1
-                            warnings.append(f"AI step {step.id}: {type(exc).__name__}: {exc}")
+                            warnings.append(
+                                f"AI step {step.id}: {public_error(exc, default='the analysis step failed.')}"
+                            )
                             kept.append((index, item))
                             continue
                         item.metadata["analysis"] = analysis

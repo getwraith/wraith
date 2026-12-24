@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import datetime
+import secrets
 from typing import Any, Dict, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from wraith_core.errors import public_error
 from wraith_core.models import (
     OutboxEvent,
     SampleSnapshot,
@@ -17,12 +19,10 @@ from wraith_core.models import (
 )
 from wraith_api.deps import get_session, record_audit, require_permission
 from wraith_api.presenters import iso, next_revision, source_out
-
-SAMPLE_ITEMS_LIMIT = 50
 from wraith_api.schemas import SourceIn, SourcePatch
 from wraith_api.validation import validate_recipe, validate_source_fields
 
-
+SAMPLE_ITEMS_LIMIT = 50
 
 
 def register_source_routes(app: FastAPI) -> None:
@@ -259,7 +259,7 @@ def register_source_routes(app: FastAPI) -> None:
                 "route": route.label if route.kind != "proxy" else "proxy",
             }
         except Exception as exc:
-            return {"ok": False, "egress_mode": mode, "error": str(exc)}
+            return {"ok": False, "egress_mode": mode, "error": public_error(exc, default="The selected access mode is not available right now.")}
 
     @app.post("/api/v1/sources/{source_id}/run", status_code=202)
     def trigger_source(source_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("sources:write", csrf=True))):

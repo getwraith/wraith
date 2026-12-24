@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from wraith_worker.egress_resolver import resolve_source_egress
 from wraith_worker.extract import ScrapedDocument
 from wraith_worker.engine import run_site, validate_script
+from wraith_core.errors import DEFAULT_RUN_ERROR, public_error
 from wraith_core.items import Item
 from wraith_core.models import (
     ItemModel,
@@ -286,7 +287,7 @@ def execute_source(
     except Exception as exc:
         logger.warning("Source %s run failed: %s", source_id, exc)
         run.status = "error"
-        run.error = f"{type(exc).__name__}: {exc}"
+        run.error = public_error(exc, default="The source could not be completed. Check the source and try again.")
         run.finished_at = utcnow()
         session.add(
             RunSource(
@@ -408,7 +409,7 @@ def execute_job(
                 new += new_count
                 ok_sources += 1
             except Exception as exc:
-                message = f"{type(exc).__name__}: {exc}"[:500]
+                message = public_error(exc, default="the source could not be completed.")
                 warnings.append(f"{source_name}: {message}")
                 session.add(
                     RunSource(
@@ -475,7 +476,7 @@ def execute_job(
     except Exception as exc:
         logger.exception("Job %s failed", job_id)
         run.status = "error"
-        run.error = f"{type(exc).__name__}: {exc}"
+        run.error = public_error(exc, default=DEFAULT_RUN_ERROR)
         run.warnings = warnings
         run.finished_at = utcnow()
     session.commit()
