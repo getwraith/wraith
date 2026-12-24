@@ -36,6 +36,9 @@ jobs:
           - name: Caddy
             file: services/caddy/Dockerfile
             context: ./services/caddy
+          - name: All-in-one
+            file: services/allinone/Dockerfile
+            context: .
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4

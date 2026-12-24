@@ -64,36 +64,49 @@ jobs:
       matrix:
         include:
           - name: api
+            image_name: wraith-api
             file: services/api/Dockerfile
             context: .
             build-args: INSTALL_BROWSER=1
           - name: mcp
+            image_name: wraith-mcp
             file: services/mcp/Dockerfile
             context: .
             build-args: ""
           - name: docs
+            image_name: wraith-docs
             file: services/docs/Dockerfile
             context: .
             build-args: ""
           - name: web
+            image_name: wraith-web
             file: services/web/Dockerfile
             context: .
             build-args: ""
           - name: orchestrator
+            image_name: wraith-orchestrator
             file: services/orchestrator/Dockerfile
             context: ./services/orchestrator
             build-args: ""
           - name: postgres
+            image_name: wraith-postgres
             file: services/postgres/Dockerfile
             context: ./services/postgres
             build-args: ""
           - name: tor
+            image_name: wraith-tor
             file: services/tor/Dockerfile
             context: ./services/tor
             build-args: ""
           - name: caddy
+            image_name: wraith-caddy
             file: services/caddy/Dockerfile
             context: ./services/caddy
+            build-args: ""
+          - name: allinone
+            image_name: wraith
+            file: services/allinone/Dockerfile
+            context: .
             build-args: ""
     steps:
       - uses: actions/checkout@v7
@@ -108,7 +121,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository_owner }}/wraith-${{ matrix.name }}
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image_name }}
           tags: |
             type=ref,event=tag
             type=match,pattern=app-v(.*),group=1
@@ -144,7 +157,14 @@ jobs:
           body: |
             Wraith app release **v${{ env.APP_VERSION }}**.
 
-            Docker images (GHCR):
+            One-click all-in-one image (includes web, API, MCP, scheduler, PostgreSQL, Tor, docs and Caddy):
+            ```bash
+            docker run -d --name wraith -p 8080:8080 -v wraith-data:/data \
+              ghcr.io/${{ github.repository_owner }}/wraith:app-v${{ env.APP_VERSION }}
+            ```
+            Open http://localhost:8080 and complete the `/setup` wizard.
+
+            Composable images (GHCR):
             - `ghcr.io/${{ github.repository_owner }}/wraith-api:app-v${{ env.APP_VERSION }}` (also `:${{ env.APP_VERSION }}` and `:latest`)
             - `ghcr.io/${{ github.repository_owner }}/wraith-mcp:${{ github.ref_name }}`
             - `ghcr.io/${{ github.repository_owner }}/wraith-web:${{ github.ref_name }}`

@@ -4,7 +4,7 @@ const API_URL = process.env.WRAITH_API_INTERNAL_URL || "http://127.0.0.1:8000";
 const nextConfig = {
   output: "standalone",
   env: {
-    NEXT_PUBLIC_DOCS_URL: process.env.WRAITH_DOCS_PUBLIC_URL || "http://localhost:3001",
+    NEXT_PUBLIC_DOCS_URL: process.env.WRAITH_DOCS_PUBLIC_URL ?? "http://localhost:3001",
   },
   async redirects() {
     return [{ source: "/agent", destination: "/connect", permanent: false }];

@@ -50,67 +50,81 @@ Caddy (optional TLS edge) and a Go scheduler/delivery worker.
 
 ## Quick start
 
-Wraith runs as a self-hosted Docker stack. To **use it**, you do not need to
-clone this repository — pull the published images and run them locally or host
-them with the bundled TLS edge.
-
-Requirements: Docker with Compose v2, outbound network for Tor, and an MCP
-client (OpenCode, Claude Code/Desktop, Codex CLI, Mistral Vibe, Cursor, VS Code
-Copilot, Gemini CLI, Windsurf or another Streamable HTTP client).
-
-### Run locally from published images
+Wraith ships as a **single all-in-one Docker image** — web app, API, MCP server,
+scheduler, PostgreSQL, Tor, docs and reverse proxy are inside one container.
+No clone, `.env` file or manual secret setup is required for a local run:
+internal secrets and the database are generated on first start under `/data`.
 
 ```bash
-mkdir wraith && cd wraith
-curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/compose.release.yaml -o compose.yaml
-curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/.env.example -o .env
-# Edit .env and set unique local values for at least:
-# SESSION_SECRET, WRAITH_INTERNAL_TOKEN, POSTGRES_PASSWORD, TOR_CONTROL_PASSWORD
-# Optional for internet-facing first start: WRAITH_SETUP_TOKEN
-docker compose up -d
+docker run -d --name wraith -p 8080:8080 -v wraith-data:/data \
+  ghcr.io/getwraith/wraith:latest
 ```
 
-Open [http://localhost:3000](http://localhost:3000) and complete the first-run
-setup wizard to create the workspace, first admin account and optional team
-invitations — or continue with SSO if OIDC is configured. Legacy deployments can
-still set `ADMIN_PASSWORD` to auto-create the admin. Documentation is served at
-[http://localhost:3001/docs/](http://localhost:3001/docs/). Pin a release with
-`WRAITH_VERSION=app-v0.1.0` in `.env` or let Compose use `latest`.
+Open [http://localhost:8080](http://localhost:8080) and complete the first-run
+`/setup` wizard to create the workspace, first admin account and optional team
+invitations. Docs are at [/docs/](http://localhost:8080/docs/), MCP is at
+`http://localhost:8080/mcp`, and all state lives in the `wraith-data` volume.
+
+Prefer Compose? One service, one command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/compose.quickstart.yaml -o compose.quickstart.yaml
+docker compose -f compose.quickstart.yaml up -d
+```
+
+Pin a release with `ghcr.io/getwraith/wraith:app-v0.2.0` (or
+`WRAITH_VERSION=app-v0.2.0`). For optional one-time setup protection add
+`-e WRAITH_SETUP_TOKEN=…` before first start.
 
 ### Install the CLI and connect an agent
 
 ```bash
 npm install -g @getwraith/cli
-wraith setup --client opencode
-wraith status
+wraith setup --client opencode \
+  --app-url http://localhost:8080 --mcp-url http://localhost:8080/mcp
+wraith status --token <personal-token> --app-url http://localhost:8080
 ```
 
-`wraith setup` signs in, creates a personal MCP token, and writes the MCP
-configuration for your client (`--client auto` detects an installed client).
-OAuth-capable MCP clients can instead connect with just the endpoint URL and
-sign in through Wraith, including SSO. The **Connect** page in the web app also
-has copyable setup for every supported client.
+OAuth-capable MCP clients (Claude Code, OpenCode, etc.) can instead connect to
+`http://localhost:8080/mcp` with OAuth sign-in — including SSO when configured.
+Create or revoke personal tokens under **Settings → Your MCP access tokens**.
+The **Connect** page in the app also has copyable setup for every supported
+client.
 
 ### Host online
 
-Use the same `compose.release.yaml` with the bundled TLS profile (Caddy on
-80/443 with automatic HTTPS for `WRAITH_DOMAIN`):
+Run the same single container behind your TLS reverse proxy (or a load
+balancer on your infrastructure):
 
 ```bash
-# Add to .env
-WRAITH_DOMAIN=wraith.example.com
-WRAITH_PUBLIC_URL=https://wraith.example.com
-WRAITH_MCP_PUBLIC_URL=https://wraith.example.com/mcp
-WRAITH_MCP_REQUIRE_HTTPS=1
-COOKIE_SECURE=1
-WRAITH_BIND_ADDRESS=127.0.0.1
+docker run -d --name wraith -p 127.0.0.1:8080:8080 -v wraith-data:/data \
+  -e WRAITH_PUBLIC_URL=https://wraith.example.com \
+  -e WRAITH_MCP_PUBLIC_URL=https://wraith.example.com/mcp \
+  -e WRAITH_SETUP_TOKEN=choose-a-one-time-setup-code \
+  ghcr.io/getwraith/wraith:latest
+```
 
+If you change the host port, set `WRAITH_PUBLIC_URL` to the public origin so
+OAuth discovery, invite links and SSO redirects match. For teams with OIDC SSO,
+add the usual `OIDC_*` environment variables plus
+`WRAITH_PUBLIC_URL=https://wraith.example.com`.
+
+Prefer the bundled Caddy edge with separately scaled services? The composable
+stack is still available:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/compose.release.yaml -o compose.yaml
+curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/.env.example -o .env
+# Set unique values in .env, then:
+docker compose up -d
+# or with bundled TLS (Caddy on 80/443):
 docker compose --profile tls up -d
 ```
 
-Images are published to GHCR for each `app-v*` release
-(`ghcr.io/getwraith/wraith-api`, `wraith-mcp`, `wraith-web`, `wraith-docs`,
-`wraith-orchestrator`, `wraith-postgres`, `wraith-tor`, `wraith-caddy`).
+All-in-one and component images are published to GHCR for each `app-v*`
+release (`ghcr.io/getwraith/wraith` plus `wraith-api`, `wraith-mcp`,
+`wraith-web`, `wraith-docs`, `wraith-orchestrator`, `wraith-postgres`,
+`wraith-tor`, `wraith-caddy`).
 
 ### Contributors: clone and build
 
@@ -122,6 +136,13 @@ cd wraith
 cp .env.example .env
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 docker compose up -d --build
+```
+
+To build and run the single-container image locally:
+
+```bash
+docker build -f services/allinone/Dockerfile -t wraith-allinone:local .
+docker run -d --name wraith -p 8080:8080 -v wraith-data:/data wraith-allinone:local
 ```
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the checks to run before opening a
@@ -324,6 +345,7 @@ services/
   web/             Next.js UI; brand/ sources/builders; public/brand runtime assets
   docs/            content/ Markdown guides; site/ Docusaurus; Dockerfile/nginx
   cli/             zero-dependency Node companion CLI (`wraith setup/status`)
+  allinone/        single-container image (web, API, MCP, scheduler, PostgreSQL, Tor, docs, nginx)
   postgres/        PostgreSQL image + entrypoint
   tor/             Tor sidecar image/config
   caddy/           optional TLS edge Caddyfile
