@@ -147,6 +147,21 @@ make test
 Services live under `services/` (api, worker, mcp, orchestrator, web, docs, cli,
 allinone) and shared Python code lives in `packages/core/`.
 
+## Contributors
+
+Thanks to everyone who has contributed to Wraith!
+
+<p align="center">
+  <a href="https://github.com/navigator2504">
+    <img src="https://github.com/navigator2504.png?size=120" width="100" height="100" alt="navigator2504">
+    <br>
+    <sub><b>navigator2504</b></sub>
+  </a>
+</p>
+
+Want to see your name and avatar here? Check out the
+[contributing guide](CONTRIBUTING.md).
+
 ## Releases
 
 Releases are cut automatically from Conventional Commits:
