@@ -17,6 +17,8 @@ from wraith_core.models import (
 )
 from wraith_api.deps import get_session, record_audit, require_permission
 from wraith_api.presenters import iso, next_revision, source_out
+
+SAMPLE_ITEMS_LIMIT = 50
 from wraith_api.schemas import SourceIn, SourcePatch
 from wraith_api.validation import validate_recipe, validate_source_fields
 
@@ -99,7 +101,7 @@ def register_source_routes(app: FastAPI) -> None:
                 "id": snapshot.id,
                 "created_at": iso(snapshot.created_at),
                 "count": len(snapshot.items or []),
-                "items": (snapshot.items or [])[:30],
+                "items": (snapshot.items or [])[:SAMPLE_ITEMS_LIMIT],
                 "route": snapshot.route,
                 "warnings": snapshot.warnings,
             }
@@ -219,7 +221,7 @@ def register_source_routes(app: FastAPI) -> None:
             "run_id": run.id,
             "route": run.route,
             "count": len(snapshot.items or []) if snapshot else 0,
-            "items": (snapshot.items or [])[:30] if snapshot else [],
+            "items": (snapshot.items or [])[:SAMPLE_ITEMS_LIMIT] if snapshot else [],
             "warnings": run.warnings,
         }
 

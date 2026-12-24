@@ -229,7 +229,7 @@ def _dedupe_key(item: Item, by: List[str]) -> Tuple[Any, ...]:
     return tuple(str(item.get(name) or "").strip().casefold() for name in by)
 
 
-_NUMERIC_SORT_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
+_NUMERIC_SORT_RE = re.compile(r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 
 
 def _sort_key(item: Item, by: str):

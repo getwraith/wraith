@@ -265,6 +265,8 @@ def test_number_transform_preserves_decimals_and_normalises_grouping():
         "€ 1,234.50": "1234.50",
         "1 234,56": "1234.56",
         "-4,5": "-4.5",
+        "1.4E7": "14000000",
+        "2.5e-3": "0.0025",
         "n/a": "",
     }
     for raw, expected in cases.items():

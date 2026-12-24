@@ -554,3 +554,21 @@ def test_list_items_job_filter_matches_job_run_not_source_runs(app_and_client, m
     assert grouped["total"] == 1
     assert grouped["groups"][0]["job"]["id"] == job_id
     assert grouped["groups"][0]["items"][0]["title"] == "Job-run item"
+
+
+def test_sample_refresh_returns_up_to_50_items(app_and_client, monkeypatch):
+    app, client = app_and_client
+    csrf = login(client)
+    source_id = create_source(client, csrf)
+    import wraith_worker.executor as executor
+
+    docs = [Doc(f"Country {index}", f"https://e/{index}") for index in range(55)]
+    monkeypatch.setattr(executor, "run_site", lambda site, egress=None: Result(docs))
+    refreshed = client.post(f"/api/v1/sources/{source_id}/sample/refresh", headers={"X-CSRF-Token": csrf})
+    assert refreshed.status_code == 200, refreshed.text
+    body = refreshed.json()
+    assert body["count"] == 50
+    assert len(body["items"]) == 50
+    detail = client.get(f"/api/v1/sources/{source_id}").json()
+    assert detail["sample"]["count"] == 50
+    assert len(detail["sample"]["items"]) == 50

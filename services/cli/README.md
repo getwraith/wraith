@@ -10,8 +10,8 @@ npm install -g @getwraith/cli
 wraith setup --client auto
 wraith setup --client opencode
 wraith setup --client claude-desktop
-wraith status
-wraith doctor
+wraith status --client opencode
+wraith doctor --client opencode
 ```
 
 Supported clients: `opencode`, `claude-code`, `claude-desktop`, `codex`,
@@ -38,7 +38,9 @@ WRAITH_PAT=wraith_pat_… wraith export 15 --format csv --output results.csv
 ```
 
 `wraith doctor` (same checks as `wraith status`) validates the app, MCP health
-and, with `--token` or `WRAITH_PAT`, the personal token itself. Operational
+and the personal token; pass `--token`/`WRAITH_PAT` or
+`--client <id|auto> [--config <path>]` to read the saved token from a client
+config. Operational
 commands use the personal token over MCP; set `--app-url`/`WRAITH_URL` and
 `--mcp-url`/`WRAITH_MCP_URL` when not using local defaults.
 

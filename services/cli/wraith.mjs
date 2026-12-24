@@ -632,6 +632,8 @@ Common options:
   --app-url <url>      Wraith app URL (default ${DEFAULT_APP_URL})
   --mcp-url <url>      MCP endpoint (default derived from app URL)
   --token <pat>        Personal token (or WRAITH_PAT)
+  --client <id|auto>   For status/doctor: read the saved token from this client's config
+  --config <path>      Override the client config path used by status/doctor --client
 
 Uninstall options:
   --client <id|auto>   Client to remove the Wraith entry from
@@ -841,6 +843,7 @@ async function setup(args) {
       if (result.backup) console.log(`Backup: ${result.backup}`);
       console.log("Restart the client to use Wraith.");
       if (tokenMinted) console.log("Personal token created and stored in the config (not printed).");
+      if (client.kind === "json") console.log(`Check the stored token with: wraith status --client ${clientId}`);
       if (client.kind === "toml" && (client.tokenMode === "env")) {
         console.log(`\nExport the token in the shell that starts ${client.label}:\n  export ${TOKEN_ENV}=${shellQuote(token)}`);
       }
@@ -877,6 +880,24 @@ async function checkMcpToken(mcpUrl, token) {
   }
 }
 
+function tokenFromClientConfig(args, env = process.env) {
+  if (!args.client) return "";
+  let clientId = args.client;
+  if (clientId === "auto") {
+    clientId = detectClient(env, process.platform);
+    if (!clientId) return "";
+  }
+  const client = CLIENTS[clientId];
+  if (!client || client.kind !== "json") return "";
+  const filePath = args.config ? path.resolve(args.config) : client.configPath(env, process.platform);
+  if (!fs.existsSync(filePath)) return "";
+  try {
+    return extractExistingToken(clientId, fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return "";
+  }
+}
+
 async function status(args) {
   const env = process.env;
   const appUrl = (args["app-url"] || env.WRAITH_URL || DEFAULT_APP_URL).replace(/\/$/, "");
@@ -897,7 +918,11 @@ async function status(args) {
     if (result.ok) console.log(`[ok] ${result.name}: ${result.url}${result.details?.auth ? ` (auth: ${result.details.auth})` : ""}`);
     else console.log(`[fail] ${result.name}: ${result.url} ${result.error || `HTTP ${result.status}`}`);
   }
-  const token = args.token || env.WRAITH_PAT || "";
+  let token = args.token || env.WRAITH_PAT || "";
+  if (!token && args.client) {
+    token = tokenFromClientConfig(args, env);
+    if (!token) console.log(`[info] token: no stored token found in ${args.client} config`);
+  }
   if (token) {
     const check = await checkMcpToken(mcpUrl, token);
     if (check.ok) console.log(`[ok] token: accepted by ${mcpUrl}`);
@@ -906,7 +931,7 @@ async function status(args) {
       process.exitCode = 1;
     }
   } else if (args.doctor) {
-    console.log("[info] token: pass --token or set WRAITH_PAT to validate an MCP token");
+    console.log("[info] token: pass --token, --client or set WRAITH_PAT to validate an MCP token");
   }
   if (results.some((result) => !result.ok)) process.exitCode = 1;
 }
