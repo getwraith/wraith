@@ -7,10 +7,10 @@
 <p align="center">Self-hosted, MCP-first web collection without a trace.</p>
 
 <p align="center">
-  <a href="https://github.com/getwraith/wraith/actions/workflows/ci.yml"><img src="https://github.com/getwraith/wraith/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/getwraith/wraith/releases?q=app-v&expanded=true"><img src="https://img.shields.io/github/v/release/skoander/wraith?filter=app-v*&label=app" alt="Latest app release"></a>
-  <a href="https://github.com/getwraith/wraith/releases?q=cli-v&expanded=true"><img src="https://img.shields.io/github/v/release/skoander/wraith?filter=cli-v*&label=cli" alt="Latest CLI release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/skoander/wraith" alt="MIT License"></a>
+  <a href="https://github.com/getwraith/wraith/actions/workflows/ci.yml"><img src="https://github.com/getwraith/wraith/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/getwraith/wraith/actions/workflows/app-release.yml"><img src="https://github.com/getwraith/wraith/actions/workflows/app-release.yml/badge.svg" alt="App release"></a>
+  <a href="https://github.com/getwraith/wraith/actions/workflows/cli-release.yml"><img src="https://github.com/getwraith/wraith/actions/workflows/cli-release.yml/badge.svg" alt="CLI release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/getwraith/wraith" alt="MIT License"></a>
 </p>
 
 Wraith is a self-hosted, MCP-first collector for public web data. Connect your
@@ -20,6 +20,10 @@ delivery. The web app is intentionally small: setup, inspection, CSV/JSON
 exports and manual edits. No built-in chat.
 
 ![Wraith job results table and workflow page](services/web/brand/readme-results.webp)
+
+<p align="center">
+  <img src="services/web/brand/readme-opencode-demo.gif" alt="OpenCode using Wraith MCP to inspect the Scrape This Site dummy job and display five sanitized results" width="840">
+</p>
 
 Everything runs in Docker: web app, API, MCP server, docs, PostgreSQL, Tor,
 Caddy (optional TLS edge) and a Go scheduler/delivery worker.
@@ -114,6 +118,8 @@ url = "http://localhost:8765/mcp"
 bearer_token_env_var = "WRAITH_PAT"
 ```
 
+![OpenCode session showing Wraith MCP tool calls, the dummy Scrape This Site job and sanitized results](services/web/brand/readme-opencode-terminal.webp)
+
 The **Connect** page in the app has copyable setup for every provider. Full
 client setup, HTTPS hosting and stdio fallback are in
 [`services/docs/content/mcp.md`](services/docs/content/mcp.md).
@@ -198,20 +204,30 @@ cd services/docs/site && npm install && npm run build
 
 ## Releases
 
-Wraith has two independent GitHub release tracks:
+Wraith has two independent GitHub release tracks, both versioned automatically
+from Conventional Commits by
+[Release Please](https://github.com/googleapis/release-please):
 
+- Write commits/PR titles as Conventional Commits (`feat:`, `fix:`,
+  `feat(cli):`, `BREAKING CHANGE:`). On every push to `main`, the
+  `Release Please` workflow maintains release pull requests with the next
+  semantic version and changelog for the app (`version.txt`, `CHANGELOG.md`) and
+  the CLI (`services/cli/package.json`, `services/cli/CHANGELOG.md`). Merging a
+  release PR creates the prefixed tag (`app-vX.Y.Z` or `cli-vX.Y.Z`) and GitHub
+  Release, then dispatches the matching release workflow. There is no manual
+  version bump or tag step.
 - **Wraith App** — tag `app-vX.Y.Z` (or `app-vX.Y.Z-rc.1`). The
   `Wraith App release` workflow runs Python/Go verification, builds and pushes
   the app images to GHCR (`wraith-api`, `wraith-mcp`, `wraith-web`,
   `wraith-docs`, `wraith-orchestrator`, `wraith-postgres`, `wraith-tor`), and
   creates a GitHub Release titled `Wraith App vX.Y.Z` with generated notes and
   source archives.
-- **Wraith CLI** — bump `services/cli/package.json`, then tag `cli-vX.Y.Z`.
-  The `Wraith CLI release` workflow runs CLI tests, verifies the tag matches
-  `package.json`, publishes `@getwraith/cli` to npm with provenance (falling back
-  to `npm stage publish` for staging-only tokens), verifies the registry version,
-  and creates a separate GitHub Release titled `Wraith CLI vX.Y.Z`
-  with the standalone `getwraith-cli-X.Y.Z.tgz` offline package.
+- **Wraith CLI** — tag `cli-vX.Y.Z`. The `Wraith CLI release` workflow runs CLI
+  tests, verifies the tag matches `package.json`, publishes `@getwraith/cli` to
+  npm with provenance (falling back to an idempotent `npm stage publish` for
+  staging-only tokens), verifies the registry version or staged listing, and
+  creates a separate GitHub Release titled `Wraith CLI vX.Y.Z` with the
+  standalone `getwraith-cli-X.Y.Z.tgz` offline package.
 
 Repository secrets:
 - `NPM_TOKEN` — publishes the CLI npm package when present (a publish-capable

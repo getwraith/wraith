@@ -3,6 +3,7 @@ name: Wraith App release
 on:
   push:
     tags: ["app-v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
