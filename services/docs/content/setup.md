@@ -56,6 +56,38 @@ If invitations were added, the final step lists their one-time links. Open the
 workspace to continue, create tokens for agents under **Settings → Your MCP
 access tokens**, or connect an agent through [MCP](mcp.md).
 
+## Headless setup (HTTP API)
+
+The wizard calls the same public HTTP endpoints, so agents and scripted installs
+can claim a fresh instance without a browser. The endpoints are only open while
+the database has no users; after setup completes they refuse further claims.
+
+```bash
+# Check whether this instance still needs setup
+curl -s http://localhost:8080/api/v1/setup/status
+
+# Create the workspace, first admin and optional invitations.
+# Replace the password and include "setup_token": "..." if WRAITH_SETUP_TOKEN is set.
+curl -sS -c cookies.txt -X POST http://localhost:8080/api/v1/setup \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "workspace_name": "My Workspace",
+    "username": "admin",
+    "display_name": "Admin",
+    "email": null,
+    "password": "choose-a-strong-password",
+    "setup_token": null,
+    "invites": []
+  }'
+```
+
+A successful setup returns `201` and sets the session cookie (so the same
+`curl` cookie jar is signed in as the new admin). `display_name`, `email`,
+`setup_token` and `invites` are optional; each invite takes
+`{"role": "viewer|operator|admin", "email": "person@example.com"}` and the
+response includes its one-time invite URL. The same endpoints are used by the
+wizard at `/setup`.
+
 ## Protecting a public first run
 
 The wizard is only available while no users exist. For an internet-facing host,

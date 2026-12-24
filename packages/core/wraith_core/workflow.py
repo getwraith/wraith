@@ -10,6 +10,7 @@ import copy
 import re
 import time
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import yaml
@@ -228,11 +229,28 @@ def _dedupe_key(item: Item, by: List[str]) -> Tuple[Any, ...]:
     return tuple(str(item.get(name) or "").strip().casefold() for name in by)
 
 
+_NUMERIC_SORT_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
+
+
 def _sort_key(item: Item, by: str):
     value = item.get(by)
     if value is None:
-        return (1, "")
-    return (0, str(value))
+        return (1, 1, "")
+    if isinstance(value, bool):
+        return (0, 1, str(value))
+    if isinstance(value, (int, float)):
+        try:
+            return (0, 0, Decimal(str(value)))
+        except InvalidOperation:
+            return (0, 1, str(value))
+    if isinstance(value, str):
+        text = value.strip()
+        if _NUMERIC_SORT_RE.fullmatch(text):
+            try:
+                return (0, 0, Decimal(text))
+            except InvalidOperation:
+                pass
+    return (0, 1, str(value))
 
 
 def _merge_indexed(then_items: List[Tuple[int, Item]], else_items: List[Tuple[int, Item]]) -> List[Tuple[int, Item]]:

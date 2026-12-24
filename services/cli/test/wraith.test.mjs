@@ -155,6 +155,7 @@ test("deriveMcpUrl handles loopback and TLS origins", () => {
   assert.equal(deriveMcpUrl("http://localhost:3000", {}), "http://localhost:8765/mcp");
   assert.equal(deriveMcpUrl("https://wraith.example.com", {}), "https://wraith.example.com/mcp");
   assert.equal(deriveMcpUrl("http://localhost:3100", { WRAITH_MCP_URL: "http://localhost:9999/mcp" }), "http://localhost:9999/mcp");
+  assert.equal(deriveMcpUrl("http://localhost:8080", {}), "http://localhost:8080/mcp");
 });
 
 test("setup mints a token and writes a JSON client config with backup", async (t) => {
@@ -441,4 +442,37 @@ test("setup and uninstall support --client auto with an isolated HOME", async (t
   const cleaned = fs.readFileSync(opencodePath, "utf8");
   assert.match(cleaned, /auto detected/);
   assert.equal(parseJsonc(cleaned).mcp.servers.wraith, undefined);
+});
+
+
+test("CLI version matches package.json and defaults to the all-in-one port", async () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const version = await run(["--version"]);
+  assert.equal(version.status, 0, version.stderr);
+  assert.equal(version.stdout.trim(), pkg.version);
+  const help = await run(["--help"]);
+  assert.match(help.stdout, /default http:\/\/localhost:8080/);
+});
+
+test("setup replaces a stale token from another instance", async (t) => {
+  const { server, url, requests } = await mockServer();
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-stale-"));
+  const configPath = path.join(dir, "cursor.json");
+  fs.writeFileSync(configPath, JSON.stringify({
+    mcpServers: {
+      wraith: { url: "http://other-instance/mcp", headers: { Authorization: "Bearer wraith_pat_stale_token" } },
+    },
+  }, null, 2));
+  const result = await run([
+    "setup", "--client", "cursor", "--config", configPath,
+    "--app-url", url, "--mcp-url", `${url}/mcp`,
+    "--username", "admin", "--password", "correct horse", "--yes",
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /was rejected by/);
+  assert.match(result.stdout, /Personal token created and stored/);
+  assert.equal(requests.filter((req) => req.url === "/api/v1/tokens").length, 1);
+  const written = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  assert.equal(written.mcpServers.wraith.headers.Authorization, "Bearer wraith_pat_mock_token_123");
 });

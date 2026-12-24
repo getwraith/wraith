@@ -251,3 +251,39 @@ def test_recipe_jsonld_pagination_and_shared_normalizers():
     assert len(result.items) == 1
     assert result.items[0].metadata["fields"]["posted_date"] == "2026-12-18"
     assert result.items[0].metadata["fields"]["salary_min"] == "4000"
+
+
+def test_number_transform_preserves_decimals_and_normalises_grouping():
+    from wraith_worker.transforms import apply_transforms
+
+    cases = {
+        "468.0": "468.0",
+        "1,336,718,015": "1336718015",
+        "1.336.718.015": "1336718015",
+        "1.336.718.015,50": "1336718015.50",
+        "468,0": "468.0",
+        "€ 1,234.50": "1234.50",
+        "1 234,56": "1234.56",
+        "-4,5": "-4.5",
+        "n/a": "",
+    }
+    for raw, expected in cases.items():
+        assert apply_transforms(raw, ["number"]) == expected
+
+
+def test_workflow_sort_orders_numeric_strings_numerically():
+    source = """
+version: 1
+steps:
+  - id: sort_population
+    type: sort
+    by: fields.population
+    order: desc
+"""
+    rows = [
+        Item(title="A", url="https://a", fields={"population": "99900177"}),
+        Item(title="B", url="https://b", fields={"population": "1336718015"}),
+        Item(title="C", url="https://c", fields={"population": "9982000"}),
+    ]
+    result = run_workflow(load_workflow(source), rows)
+    assert [item.title for item in result.items] == ["B", "A", "C"]

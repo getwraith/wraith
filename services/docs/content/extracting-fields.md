@@ -62,7 +62,7 @@ fields:
     transforms: [absolute_url]
 ```
 
-Built-in transforms (applied in order after regex/default): `trim`, `collapse_whitespace`, `lower`, `upper`, `strip_html`, `absolute_url`, `unescape`, `date`, `number`.
+Built-in transforms (applied in order after regex/default): `trim`, `collapse_whitespace`, `lower`, `upper`, `strip_html`, `absolute_url`, `unescape`, `date`, `number`. `number` keeps decimal places (for example `468.0` stays `468.0`), strips currency symbols and normalises comma/dot thousands separators (`1,336,718,015` → `1336718015`, `468,0` → `468.0`). Workflow `sort` treats numeric values and numeric strings numerically.
 
 - `regex`/`group` extract a capture group from the raw value. If the pattern does not match, the value becomes empty (then `default` applies only before regex).
 - Empty selector matches become empty fields and are omitted from `fields`; they are not stored as empty strings.
@@ -125,7 +125,7 @@ A `python` step can remove unwanted fields, rename keys, compute derived values 
 
 ## Checking and exporting the output
 
-- **Sample table:** open a source and click **Refresh sample**. The Sample output table builds its columns from your custom field names, so you can confirm the shape before creating a job.
+- **Sample table:** open a source and click **Refresh sample**. The Sample output table builds its columns from your custom field names, so you can confirm the shape before creating a job. A source sample snapshot keeps up to 50 extracted items for previews; HTML/browser recipes extract up to 200 items per page (`json`/`sitemap` up to 500). For complete datasets, inspect a job run's stored results or use pagination in the recipe.
 - **Results page:** items are grouped by **job** (with a separate **Source samples** group); field chips show the names and values present. Open a job result to get an interactive table with search, source filtering, sortable field columns, pagination and expandable row details.
 - **Exports:** on **Results** and its job detail table use **Export CSV** or **Export JSON** (current search/source/job filter applied). CSV has fixed columns for core fields and a `fields` JSON column; JSON contains the same keys per item. Runs can be exported from the **Runs** tab, and on a job page each selected run can be exported as CSV/JSON via `/api/v1/runs/{id}/results/export` or the MCP `export_job_results` tool.
 - **MCP agents:** `list_items`, `get_run` and `list_job_results` return full stored titles, content and field values; `analyze_page` suggests selectors and a draft recipe with field names you can rename before creating the source. `probe_recipe` tests a draft against a URL without creating a source.

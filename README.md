@@ -81,8 +81,8 @@ a results table:
 
 ## Quick start
 
-You need Docker with Compose v2. The container creates its own internal secrets,
-database and Tor state under `/data` the first time it starts.
+You need Docker. The container creates its own internal secrets, database and
+Tor state under `/data` the first time it starts.
 
 ```bash
 docker run -d --name wraith -p 8080:8080 -v wraith-data:/data \
@@ -90,7 +90,19 @@ docker run -d --name wraith -p 8080:8080 -v wraith-data:/data \
 ```
 
 Open **http://localhost:8080** and the setup wizard will help you create your
-workspace, the first admin account and any initial team invitations.
+workspace, the first admin account and any initial team invitations. No browser
+or scripting the first run? The [setup guide](services/docs/content/setup.md#headless-setup-http-api)
+documents the same flow over HTTP.
+
+If port 8080 is already in use, publish another host port and set
+`WRAITH_PUBLIC_URL` to match so links, OAuth discovery and invite URLs stay
+correct:
+
+```bash
+docker run -d --name wraith -p 8090:8080 -v wraith-data:/data \
+  -e WRAITH_PUBLIC_URL=http://localhost:8090 \
+  ghcr.io/getwraith/wraith:latest
+```
 
 - Docs live at http://localhost:8080/docs/
 - The MCP endpoint is `http://localhost:8080/mcp`
@@ -116,7 +128,9 @@ wraith status --token <personal-token> --app-url http://localhost:8080
 
 `wraith setup` works with `opencode`, `claude-code`, `claude-desktop`, `codex`,
 `cursor`, `vscode`, `windsurf`, `gemini` and `mistral`; `--client auto` picks an
-installed client for you. Clients that support OAuth can also connect straight to
+installed client for you. The CLI defaults to `http://localhost:8080`; pass
+`--app-url http://localhost:3000 --mcp-url http://localhost:8765/mcp` when using
+the composable stack. Clients that support OAuth can also connect straight to
 `http://localhost:8080/mcp` and sign in through Wraith, including SSO. You can
 create or revoke personal tokens anytime under **Settings → Your MCP access tokens**.
 

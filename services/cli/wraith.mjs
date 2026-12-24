@@ -6,7 +6,14 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { spawnSync } from "node:child_process";
 
-const VERSION = "0.0.1";
+const VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8")).version || "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
+const DEFAULT_APP_URL = "http://localhost:8080";
 const TOKEN_ENV = "WRAITH_PAT";
 
 const CLIENT_ORDER = [
@@ -611,7 +618,7 @@ Usage:
 Setup options:
   --client <id>        ${CLIENT_ORDER.join(", ")}, or auto
   --config <path>      Override the client config file path
-  --app-url <url>      Wraith app URL (default http://localhost:3000)
+  --app-url <url>      Wraith app URL (default ${DEFAULT_APP_URL})
   --mcp-url <url>      MCP endpoint (default derived from app URL)
   --username <name>    Local username (or WRAITH_USERNAME)
   --password <value>   Local password (or WRAITH_PASSWORD / hidden prompt)
@@ -622,7 +629,7 @@ Setup options:
   --print              Print the config instead of writing it
 
 Common options:
-  --app-url <url>      Wraith app URL (default http://localhost:3000)
+  --app-url <url>      Wraith app URL (default ${DEFAULT_APP_URL})
   --mcp-url <url>      MCP endpoint (default derived from app URL)
   --token <pat>        Personal token (or WRAITH_PAT)
 
@@ -738,7 +745,7 @@ export function writeConfigFile(filePath, content, { print = false } = {}) {
 
 async function setup(args) {
   const env = process.env;
-  const appUrl = (args["app-url"] || env.WRAITH_URL || "http://localhost:3000").replace(/\/$/, "");
+  const appUrl = (args["app-url"] || env.WRAITH_URL || DEFAULT_APP_URL).replace(/\/$/, "");
   const mcpUrl = args["mcp-url"] || deriveMcpUrl(appUrl, env);
   let clientId = args.client || env.WRAITH_CLIENT;
   if (clientId === "auto") {
@@ -769,9 +776,14 @@ async function setup(args) {
   if (!token && !args.rotate && client.kind === "json") {
     const existingToken = extractExistingToken(clientId, existing);
     if (existingToken) {
-      token = existingToken;
-      tokenReused = true;
-      console.log(`Reusing existing Wraith token from ${clientId} config (use --rotate to mint a new one).`);
+      const check = await checkMcpToken(mcpUrl, existingToken);
+      if (check.ok) {
+        token = existingToken;
+        tokenReused = true;
+        console.log(`Reusing existing Wraith token from ${clientId} config (use --rotate to mint a new one).`);
+      } else {
+        console.log(`Existing Wraith token in ${clientId} config was rejected by ${mcpUrl}; minting a new one.`);
+      }
     }
   }
   if (!token) {
@@ -867,7 +879,7 @@ async function checkMcpToken(mcpUrl, token) {
 
 async function status(args) {
   const env = process.env;
-  const appUrl = (args["app-url"] || env.WRAITH_URL || "http://localhost:3000").replace(/\/$/, "");
+  const appUrl = (args["app-url"] || env.WRAITH_URL || DEFAULT_APP_URL).replace(/\/$/, "");
   const mcpUrl = args["mcp-url"] || deriveMcpUrl(appUrl, env);
   const healthUrl = mcpUrl.replace(/\/mcp\/?$/, "/healthz");
   const results = [];
@@ -965,7 +977,7 @@ export async function callMcpTool(mcpUrl, token, name, args = {}) {
 
 function operationalContext(args) {
   const env = process.env;
-  const appUrl = (args["app-url"] || env.WRAITH_URL || "http://localhost:3000").replace(/\/$/, "");
+  const appUrl = (args["app-url"] || env.WRAITH_URL || DEFAULT_APP_URL).replace(/\/$/, "");
   const mcpUrl = args["mcp-url"] || deriveMcpUrl(appUrl, env);
   const token = args.token || env[TOKEN_ENV] || "";
   if (!token) throw new Error(`A personal token is required (use --token or ${TOKEN_ENV}).`);
