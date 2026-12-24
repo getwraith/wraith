@@ -19,6 +19,26 @@ inspect the site over Tor, write a repeatable recipe and workflow, run a job and
 send the results to Slack, Discord or your own webhook. Everything runs on your
 laptop or server, with your data and credentials staying under your control.
 
+## Why we built Wraith
+
+Web scraping is one of the oldest jobs on the web, and somehow it never gets
+easier. Every site has its own markup, its own quirks and its own defenses.
+Selectors break when a class name changes, pages render content with JavaScript
+after the first request, pagination and rate limits get in the way, and a
+scraper that worked last month quietly starts returning nothing.
+
+Agents changed the hard part. Give an LLM a URL and it can read the page,
+understand the layout and pull out the fields you asked for. The catch is that
+it has to do that for every single page. Re-reading the same HTML on every run
+burns tokens on scripts, styles and boilerplate just to get a few values —
+expensive, slow and unnecessary when the page is already understood.
+
+Wraith splits that work in two. Your agent uses its reasoning once to explore a
+site and build a repeatable scraper for it; from then on, the scraper runs as
+plain code. Collection becomes cheap, deterministic and schedulable, and when a
+site changes, your agent can update the recipe instead of starting over. Agent
+intelligence where it helps, code where it belongs.
+
 <p align="center">
   <img src="services/web/brand/readme-opencode-demo.gif" alt="OpenCode using Wraith MCP to retrieve the 14 turtle families from the Scrape This Site iframe demo" width="840">
 </p>
