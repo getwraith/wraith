@@ -17,6 +17,10 @@
 		reverse_proxy mcp:8765
 	}
 
+	handle /.well-known/oauth-protected-resource* {
+		reverse_proxy mcp:8765
+	}
+
 	handle /healthz {
 		reverse_proxy mcp:8765
 	}

@@ -24,7 +24,7 @@ from wraith_core.models import (
     utcnow,
 )
 from wraith_core.workflow import WorkflowError, preview_workflow
-from wraith_api.deps import get_session, record_audit, require_operator_csrf, require_user
+from wraith_api.deps import get_session, record_audit, require_permission
 from wraith_api.presenters import iso, job_out, next_revision, run_out
 from wraith_api.schemas import JobIn, JobPatch
 from wraith_api.validation import sample_items, workflow_or_400
@@ -34,7 +34,7 @@ from wraith_api.validation import sample_items, workflow_or_400
 
 def register_job_routes(app: FastAPI) -> None:
     @app.get("/api/v1/jobs")
-    def list_jobs(session: Session = Depends(get_session), _=Depends(require_user)):
+    def list_jobs(session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
         jobs = session.scalars(select(Job).order_by(Job.name)).all()
         return {"jobs": [job_out(job, session) for job in jobs]}
 
@@ -42,7 +42,7 @@ def register_job_routes(app: FastAPI) -> None:
     def create_job(
         payload: JobIn,
         session: Session = Depends(get_session),
-        actor=Depends(require_operator_csrf),
+        actor=Depends(require_permission("jobs:write", csrf=True)),
     ):
         workflow = workflow_or_400(payload.workflow)
         if payload.dispatch_mode not in ("inherit", "digest", "per_item"):
@@ -86,7 +86,7 @@ def register_job_routes(app: FastAPI) -> None:
         return {"job": job_out(job, session)}
 
     @app.get("/api/v1/jobs/{job_id}")
-    def get_job(job_id: int, session: Session = Depends(get_session), _=Depends(require_user)):
+    def get_job(job_id: int, session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
         job = session.get(Job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
@@ -109,7 +109,7 @@ def register_job_routes(app: FastAPI) -> None:
         job_id: int,
         payload: JobPatch,
         session: Session = Depends(get_session),
-        actor=Depends(require_operator_csrf),
+        actor=Depends(require_permission("jobs:write", csrf=True)),
     ):
         job = session.get(Job, job_id)
         if job is None:
@@ -163,7 +163,7 @@ def register_job_routes(app: FastAPI) -> None:
         return {"job": job_out(job, session)}
 
     @app.delete("/api/v1/jobs/{job_id}")
-    def delete_job(job_id: int, session: Session = Depends(get_session), actor=Depends(require_operator_csrf)):
+    def delete_job(job_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("jobs:write", csrf=True))):
         job = session.get(Job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
@@ -177,7 +177,7 @@ def register_job_routes(app: FastAPI) -> None:
         job_id: int,
         payload: Dict[str, Any],
         session: Session = Depends(get_session),
-        _=Depends(require_user),
+        _=Depends(require_permission("workspace:read")),
     ):
         job = session.get(Job, job_id)
         if job is None:
@@ -225,7 +225,7 @@ def register_job_routes(app: FastAPI) -> None:
         source_id: Optional[int] = None,
         limit: int = 1000,
         session: Session = Depends(get_session),
-        _=Depends(require_user),
+        _=Depends(require_permission("workspace:read")),
     ):
         job = session.get(Job, job_id)
         if job is None:
@@ -306,7 +306,7 @@ def register_job_routes(app: FastAPI) -> None:
         job_id: int,
         days: int = 84,
         session: Session = Depends(get_session),
-        _=Depends(require_user),
+        _=Depends(require_permission("workspace:read")),
     ):
         job = session.get(Job, job_id)
         if job is None:
@@ -382,7 +382,7 @@ def register_job_routes(app: FastAPI) -> None:
         job_id: int,
         payload: Optional[Dict[str, Any]] = Body(default=None),
         session: Session = Depends(get_session),
-        actor=Depends(require_operator_csrf),
+        actor=Depends(require_permission("jobs:write", csrf=True)),
     ):
         job = session.get(Job, job_id)
         if job is None:

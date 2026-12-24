@@ -24,12 +24,20 @@ export async function GET(request: NextRequest) {
   const url = process.env.WRAITH_MCP_PUBLIC_URL || "http://localhost:8765/mcp";
   let local = false;
   let secure = false;
+  let protectedResourceMetadata = "";
+  let authorizationServer = process.env.WRAITH_PUBLIC_URL || "http://localhost:3000";
   try {
     const parsed = new URL(url);
     local = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(parsed.hostname.toLowerCase());
     secure = parsed.protocol === "https:" || local;
+    protectedResourceMetadata = `${parsed.origin}/.well-known/oauth-protected-resource`;
   } catch {
     secure = false;
+  }
+  try {
+    authorizationServer = (process.env.WRAITH_PUBLIC_URL || "http://localhost:3000").replace(/\/+$/, "");
+  } catch {
+    authorizationServer = "http://localhost:3000";
   }
 
   return NextResponse.json({
@@ -37,6 +45,10 @@ export async function GET(request: NextRequest) {
     transport: "streamable-http",
     authMode: "account-token",
     auth: { type: "bearer", header: "Authorization", env: "WRAITH_PAT" },
+    oauth: true,
+    protectedResourceMetadata,
+    authorizationServer,
+    ssoEnabled: Boolean(process.env.OIDC_ENABLED && process.env.OIDC_ENABLED !== "0"),
     configured: reachable ? true : configured,
     reachable,
     local,

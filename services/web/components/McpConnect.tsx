@@ -13,6 +13,9 @@ type McpStatus = {
   reachable: boolean;
   local?: boolean;
   secure?: boolean;
+  oauth?: boolean;
+  protectedResourceMetadata?: string;
+  authorizationServer?: string;
 };
 
 type Provider = {
@@ -240,8 +243,9 @@ export function McpConnect() {
       </div>
       <p className="muted small mcp-intro">
         Wraith is driven by your own agent over MCP. Pick your provider, add the endpoint below, then ask the agent to
-        inspect a page, build a recipe and workflow, and run a job. The web UI is only for checking state, exporting
-        data and manual edits.
+        inspect a page, build a recipe and workflow, and run a job. OAuth-capable clients can authenticate with just
+        the endpoint URL and sign in through Wraith (including SSO). Static-header clients use a personal token. The
+        web UI is only for checking state, exporting data and manual edits.
       </p>
       {checking && (
         <p className="small muted mcp-checking">
@@ -267,9 +271,16 @@ export function McpConnect() {
         <CopyButton text={url} />
       </div>
       <p className="small muted mcp-hint">
-        Transport: Streamable HTTP · Auth: <code>Authorization: Bearer &lt;personal token&gt;</code>
+        Transport: Streamable HTTP · Auth: OAuth browser sign-in or <code>Authorization: Bearer &lt;personal token&gt;</code>
         {status?.local && status.url.startsWith("http://") && " · Loopback only; use HTTPS when exposing remotely."}
       </p>
+      {status?.oauth && (
+        <p className="small muted mcp-hint">
+          OAuth discovery: <code>{status.protectedResourceMetadata}</code> · authorization server:{" "}
+          <code>{status.authorizationServer}</code>. Tokens inherit your effective role and per-user permissions and are
+          listed under Settings → Your MCP access tokens, where you can revoke them.
+        </p>
+      )}
 
       <div className="mcp-providers">
         {list.map((provider, index) => {

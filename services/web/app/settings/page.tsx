@@ -7,11 +7,23 @@ import { formatDateTime } from "@/lib/format";
 import { useMinLoading } from "@/lib/useMinLoading";
 import { SkeletonSettings } from "@/components/State";
 
+const PERMISSION_OPTIONS = [
+  { id: "workspace:read", label: "View workspace & export" },
+  { id: "pages:inspect", label: "Inspect pages & preview" },
+  { id: "sources:write", label: "Manage sources" },
+  { id: "jobs:write", label: "Manage jobs & runs" },
+  { id: "channels:write", label: "Manage channels" },
+  { id: "proxies:manage", label: "Manage proxy pool" },
+  { id: "users:manage", label: "Manage users & roles" },
+  { id: "audit:view", label: "View audit log" },
+];
+
 export default function SettingsPage() {
   const [session, setSession] = useState<any>(null);
   const [mcp, setMcp] = useState<any>(null);
   const [providers, setProviders] = useState<any>(null);
   const [users, setUsers] = useState<any[]>([]);
+  const [permissionDrafts, setPermissionDrafts] = useState<Record<number, string[]>>({});
   const [proxies, setProxies] = useState<any[]>([]);
   const [tokens, setTokens] = useState<any[]>([]);
   const [audit, setAudit] = useState<any[]>([]);
@@ -40,7 +52,9 @@ export default function SettingsPage() {
         api<any>("/api/v1/proxies").catch(() => ({ proxies: [] })),
         api<any>("/api/v1/audit?limit=30").catch(() => ({ events: [] })),
       ]);
-      setUsers(u.users || []); setProxies(px.proxies || []); setAudit(a.events || []);
+      setUsers(u.users || []);
+      setPermissionDrafts(Object.fromEntries((u.users || []).map((user: any) => [user.id, user.effective_permissions || []])));
+      setProxies(px.proxies || []); setAudit(a.events || []);
     }
   };
 
@@ -83,14 +97,19 @@ export default function SettingsPage() {
               <div className="panel-head"><h2>Account</h2></div>
               <p className="small">Signed in as <strong>{session?.display_name || session?.user}</strong> <span className="muted">({session?.user})</span></p>
               <p className="muted small">Role: <span className="role-tag">{session?.role}</span> · shared team workspace, no per-user quotas or data isolation.</p>
+              {Array.isArray(session?.permissions) && (
+                <div className="permission-tags">
+                  {session.permissions.map((permission: string) => <span className="badge" key={permission}>{permission}</span>)}
+                </div>
+              )}
             </section>
             <section className="panel">
               <div className="panel-head"><h2>MCP</h2><Link href="/connect">Connect an agent</Link></div>
               <p className="mono small mcp-endpoint">{mcp?.url || "…"}</p>
               <p className="small muted">
-                {ready ? "Connected and accepting agent requests with personal tokens." : "MCP service is not reachable."}
+                {ready ? "Connected and accepting agent requests with OAuth or personal tokens." : "MCP service is not reachable."}
               </p>
-              <p className="muted small">MCP is the primary interface. The web UI is for checking state, exports and manual edits.</p>
+              <p className="muted small">MCP is the primary interface. OAuth-capable clients can sign in through Wraith (including SSO); static-header clients use personal tokens. The web UI is for checking state, exports and manual edits.</p>
             </section>
           </div>
 
@@ -119,7 +138,7 @@ export default function SettingsPage() {
                     <tr key={token.id}>
                       <td>{token.label} {token.revoked_at && <span className="badge red">revoked</span>}</td>
                       <td className="mono small">{token.prefix}</td>
-                      <td className="small">{token.role_override || "inherit"}</td>
+                      <td className="small">{token.role_override || "inherit"}{token.expires_at ? <div className="small muted">expires {formatDateTime(token.expires_at)}</div> : null}</td>
                       <td className="muted small">{token.last_used_at ? formatDateTime(token.last_used_at) : "never"}</td>
                       <td>{!token.revoked_at && <button className="btn btn-small" disabled={busy} onClick={() => run(async () => { await api(`/api/v1/tokens/${token.id}`, { method: "DELETE" }); }, "Token revoked.")}>Revoke</button>}</td>
                     </tr>
@@ -132,23 +151,32 @@ export default function SettingsPage() {
           {isAdmin && (
             <>
               <section className="panel">
-                <div className="panel-head"><h2>Team users</h2><span className="panel-note">{users.length} users</span></div>
-                <p className="muted small">Local accounts for operators and break-glass access. SSO {providers?.sso_enabled ? `is enabled (${providers.button_label}).` : "is not configured; set OIDC_* variables to enable it."}</p>
+                <div className="panel-head"><h2>Team users &amp; permissions</h2><span className="panel-note">{users.length} users</span></div>
+                <p className="muted small">Local and SSO accounts share one workspace. Each user has a role baseline and optional custom permissions; tokens and MCP OAuth inherit the user&apos;s effective permissions. SSO {providers?.sso_enabled ? `is enabled (${providers.button_label}) and syncs roles from IdP groups.` : "is not configured; set OIDC_* variables to enable it."}</p>
                 <table className="table">
                   <thead><tr><th>User</th><th>Role</th><th>Source</th><th>Status</th><th></th></tr></thead>
                   <tbody>
                     {users.map((user) => (
-                      <tr key={user.id}>
-                        <td>{user.display_name || user.username}<div className="small muted mono">{user.username}{user.email ? ` · ${user.email}` : ""}</div></td>
-                        <td>
-                          <select aria-label={`Role for ${user.username}`} value={user.role} disabled={busy || user.id === session?.uid} onChange={(e) => run(async () => { await api(`/api/v1/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ role: e.target.value }) }); }, "User role updated.")}>
-                            <option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option>
-                          </select>
-                        </td>
-                        <td className="small muted">{user.auth_source}</td>
-                        <td><span className={`badge ${user.enabled ? "green" : ""}`}>{user.enabled ? "active" : "disabled"}</span></td>
-                        <td>{user.id !== session?.uid && <button className="btn btn-small" disabled={busy} onClick={() => run(async () => { await api(`/api/v1/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !user.enabled }) }); }, user.enabled ? "User disabled." : "User enabled.")}>{user.enabled ? "Disable" : "Enable"}</button>}</td>
-                      </tr>
+                      <UserRows
+                        key={user.id}
+                        user={user}
+                        busy={busy}
+                        isSelf={user.id === session?.uid}
+                        draft={permissionDrafts[user.id] || user.effective_permissions || []}
+                        onToggle={(permission) => setPermissionDrafts((current) => {
+                          const selected = current[user.id] || user.effective_permissions || [];
+                          const next = selected.includes(permission) ? selected.filter((item: string) => item !== permission) : [...selected, permission];
+                          return { ...current, [user.id]: next };
+                        })}
+                        onSave={() => run(async () => {
+                          await api(`/api/v1/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ permissions: permissionDrafts[user.id] || [] }) });
+                        }, "User permissions updated.")}
+                        onReset={() => run(async () => {
+                          await api(`/api/v1/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ permissions: null }) });
+                        }, "User permissions reset to role defaults.")}
+                        onRole={(role) => run(async () => { await api(`/api/v1/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ role }) }); }, "User role updated.")}
+                        onToggleEnabled={() => run(async () => { await api(`/api/v1/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !user.enabled }) }); }, user.enabled ? "User disabled." : "User enabled.")}
+                      />
                     ))}
                   </tbody>
                 </table>
@@ -220,6 +248,76 @@ export default function SettingsPage() {
           )}
         </div>
       )}
+    </>
+  );
+}
+
+function UserRows({
+  user,
+  busy,
+  isSelf,
+  draft,
+  onToggle,
+  onSave,
+  onReset,
+  onRole,
+  onToggleEnabled,
+}: {
+  user: any;
+  busy: boolean;
+  isSelf: boolean;
+  draft: string[];
+  onToggle: (permission: string) => void;
+  onSave: () => void;
+  onReset: () => void;
+  onRole: (role: string) => void;
+  onToggleEnabled: () => void;
+}) {
+  const custom = Array.isArray(user.permissions);
+  return (
+    <>
+      <tr>
+        <td>
+          {user.display_name || user.username}
+          <div className="small muted mono">{user.username}{user.email ? ` · ${user.email}` : ""}</div>
+          {user.group_names?.length > 0 && <div className="small muted">SSO groups: {user.group_names.join(", ")}</div>}
+        </td>
+        <td>
+          <select aria-label={`Role for ${user.username}`} value={user.role} disabled={busy || isSelf} onChange={(e) => onRole(e.target.value)}>
+            <option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option>
+          </select>
+          {custom && <div className="small muted">custom permissions</div>}
+        </td>
+        <td className="small muted">{user.auth_source}</td>
+        <td><span className={`badge ${user.enabled ? "green" : ""}`}>{user.enabled ? "active" : "disabled"}</span></td>
+        <td>{!isSelf && <button className="btn btn-small" disabled={busy} onClick={onToggleEnabled}>{user.enabled ? "Disable" : "Enable"}</button>}</td>
+      </tr>
+      <tr className="permission-row">
+        <td colSpan={5}>
+          <details>
+            <summary className="small">
+              Permissions ({custom ? "custom" : "role defaults"}) · {(user.effective_permissions || []).length} granted
+            </summary>
+            <div className="permission-grid">
+              {PERMISSION_OPTIONS.map((permission) => (
+                <label key={permission.id} className="permission-option">
+                  <input
+                    type="checkbox"
+                    checked={draft.includes(permission.id)}
+                    disabled={busy}
+                    onChange={() => onToggle(permission.id)}
+                  />
+                  <span>{permission.label}<span className="small muted mono"> {permission.id}</span></span>
+                </label>
+              ))}
+            </div>
+            <div className="row" style={{ marginTop: ".65rem" }}>
+              <button className="btn primary btn-small" disabled={busy} onClick={onSave}>Save permissions</button>
+              <button className="btn btn-small" disabled={busy || !custom} onClick={onReset}>Reset to role defaults</button>
+            </div>
+          </details>
+        </td>
+      </tr>
     </>
   );
 }

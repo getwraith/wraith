@@ -7,13 +7,13 @@ from sqlalchemy.orm import Session
 
 from wraith_core.models import Channel
 from wraith_core.secrets import encrypt_secret
-from wraith_api.deps import get_session, record_audit, require_operator_csrf, require_user
+from wraith_api.deps import get_session, record_audit, require_permission
 from wraith_api.schemas import ChannelIn
 
 
 def register_delivery_routes(app: FastAPI) -> None:
     @app.get("/api/v1/channels")
-    def list_channels(session: Session = Depends(get_session), _=Depends(require_user)):
+    def list_channels(session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
         return {
             "channels": [
                 {
@@ -29,7 +29,7 @@ def register_delivery_routes(app: FastAPI) -> None:
         }
 
     @app.post("/api/v1/channels", status_code=201)
-    def create_channel(payload: ChannelIn, session: Session = Depends(get_session), actor=Depends(require_operator_csrf)):
+    def create_channel(payload: ChannelIn, session: Session = Depends(get_session), actor=Depends(require_permission("channels:write", csrf=True))):
         from wraith_core.secrets import encrypt_secret
 
         if payload.type not in ("webhook", "slack", "discord"):

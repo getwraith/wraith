@@ -15,7 +15,7 @@ from wraith_core.models import (
     SourceRevision,
     utcnow,
 )
-from wraith_api.deps import get_session, record_audit, require_operator_csrf, require_csrf, require_user
+from wraith_api.deps import get_session, record_audit, require_permission
 from wraith_api.presenters import iso, next_revision, source_out
 from wraith_api.schemas import SourceIn, SourcePatch
 from wraith_api.validation import validate_recipe, validate_source_fields
@@ -25,7 +25,7 @@ from wraith_api.validation import validate_recipe, validate_source_fields
 
 def register_source_routes(app: FastAPI) -> None:
     @app.get("/api/v1/sources")
-    def list_sources(session: Session = Depends(get_session), _=Depends(require_user)):
+    def list_sources(session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
         sources = session.scalars(select(Source).order_by(Source.name)).all()
         return {"sources": [source_out(source) for source in sources]}
 
@@ -33,7 +33,7 @@ def register_source_routes(app: FastAPI) -> None:
     def create_source(
         payload: SourceIn,
         session: Session = Depends(get_session),
-        actor=Depends(require_operator_csrf),
+        actor=Depends(require_permission("sources:write", csrf=True)),
     ):
         validate_recipe(payload.recipe)
         validate_source_fields(payload.name, payload.base_url, payload.engine, payload.interval_minutes, payload.egress_mode)
@@ -68,7 +68,7 @@ def register_source_routes(app: FastAPI) -> None:
         return {"source": source_out(source)}
 
     @app.get("/api/v1/sources/{source_id}")
-    def get_source(source_id: int, session: Session = Depends(get_session), _=Depends(require_user)):
+    def get_source(source_id: int, session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
         source = session.get(Source, source_id)
         if source is None:
             raise HTTPException(status_code=404, detail="Source not found.")
@@ -111,7 +111,7 @@ def register_source_routes(app: FastAPI) -> None:
         source_id: int,
         payload: SourcePatch,
         session: Session = Depends(get_session),
-        actor=Depends(require_operator_csrf),
+        actor=Depends(require_permission("sources:write", csrf=True)),
     ):
         source = session.get(Source, source_id)
         if source is None:
@@ -158,7 +158,7 @@ def register_source_routes(app: FastAPI) -> None:
         return {"source": source_out(source)}
 
     @app.delete("/api/v1/sources/{source_id}")
-    def delete_source(source_id: int, session: Session = Depends(get_session), actor=Depends(require_operator_csrf)):
+    def delete_source(source_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("sources:write", csrf=True))):
         source = session.get(Source, source_id)
         if source is None:
             raise HTTPException(status_code=404, detail="Source not found.")
@@ -172,7 +172,7 @@ def register_source_routes(app: FastAPI) -> None:
         source_id: int,
         payload: Dict[str, Any],
         session: Session = Depends(get_session),
-        actor=Depends(require_operator_csrf),
+        actor=Depends(require_permission("sources:write", csrf=True)),
     ):
         """Internal/operator helper to store a sample snapshot for previews."""
         source = session.get(Source, source_id)
@@ -195,7 +195,7 @@ def register_source_routes(app: FastAPI) -> None:
     def refresh_source_sample(
         source_id: int,
         session: Session = Depends(get_session),
-        actor=Depends(require_operator_csrf),
+        actor=Depends(require_permission("sources:write", csrf=True)),
         x_worker_token: Optional[str] = Header(default=None),
     ):
         from wraith_worker.executor import execute_source
@@ -223,7 +223,7 @@ def register_source_routes(app: FastAPI) -> None:
         }
 
     @app.post("/api/v1/sources/{source_id}/egress/check")
-    def check_source_egress(source_id: int, session: Session = Depends(get_session), _=Depends(require_user)):
+    def check_source_egress(source_id: int, session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
         from wraith_worker.egress_resolver import resolve_egress_mode
 
         source = session.get(Source, source_id)
@@ -243,7 +243,7 @@ def register_source_routes(app: FastAPI) -> None:
             return {"ok": False, "egress_mode": mode, "error": str(exc)}
 
     @app.post("/api/v1/sources/{source_id}/run", status_code=202)
-    def trigger_source(source_id: int, session: Session = Depends(get_session), actor=Depends(require_operator_csrf)):
+    def trigger_source(source_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("sources:write", csrf=True))):
         if session.get(Source, source_id) is None:
             raise HTTPException(status_code=404, detail="Source not found.")
         event = OutboxEvent(

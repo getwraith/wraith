@@ -644,3 +644,11 @@ p { text-wrap: pretty; }
 @media (max-width: 680px) {
   .results-filter-select { width: auto; flex: 1 1 140px; }
 }
+
+/* ---- Per-user RBAC management ---- */
+.permission-tags { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .55rem; }
+.permission-row td { padding-top: 0; }
+.permission-row summary { cursor: pointer; color: var(--brand-mist); }
+.permission-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .45rem .9rem; margin-top: .65rem; }
+.permission-option { display: flex; align-items: flex-start; gap: .5rem; font-size: .78rem; color: var(--ink-2); cursor: pointer; }
+.permission-option input { margin-top: .2rem; accent-color: var(--brand-teal); }

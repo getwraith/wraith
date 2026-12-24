@@ -38,6 +38,9 @@ async def _actor_middleware(ctx, call_next):
             role = headers.get("x-wraith-actor-role") or ""
             if raw_user and role in ("viewer", "operator", "admin"):
                 actor = {"user": raw_user.encode("latin-1").decode("utf-8", "replace"), "role": role}
+                permissions = headers.get("x-wraith-actor-permissions")
+                if permissions is not None:
+                    actor["permissions"] = permissions
     except Exception:
         actor = None
     token = CURRENT_ACTOR.set(actor)
@@ -74,6 +77,8 @@ def _api() -> WraithAPI:
             "X-Wraith-Actor-User": actor["user"].encode("utf-8").decode("latin-1"),
             "X-Wraith-Actor-Role": actor["role"],
         }
+        if "permissions" in actor:
+            headers["X-Wraith-Actor-Permissions"] = actor["permissions"]
     return WraithAPI(
         os.getenv("WRAITH_API_INTERNAL_URL", "http://api:8000"),
         os.getenv("WRAITH_INTERNAL_TOKEN", ""),

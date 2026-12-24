@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from wraith_core.items import Item
 from wraith_core.workflow import WorkflowError, preview_workflow, validate_workflow
 from wraith_worker.engine import validate_script
-from wraith_api.deps import get_session, require_user
+from wraith_api.deps import get_session, require_permission
 from wraith_api.schemas import InspectDomIn, ProbeRecipeIn, WorkflowPreviewIn, WorkflowValidateIn
 from wraith_worker.egress_resolver import resolve_egress_mode
 from wraith_api.validation import sample_items, workflow_or_400
@@ -42,7 +42,7 @@ def register_page_routes(app: FastAPI) -> None:
         raise HTTPException(status_code=400, detail={"message": message, "error_type": category})
 
     @app.post("/api/v1/pages/fetch")
-    def page_fetch(payload: Dict[str, Any], session: Session = Depends(get_session), _=Depends(require_user)):
+    def page_fetch(payload: Dict[str, Any], session: Session = Depends(get_session), _=Depends(require_permission("pages:inspect"))):
         from wraith_worker.pages import fetch_page
 
         try:
@@ -56,7 +56,7 @@ def register_page_routes(app: FastAPI) -> None:
             _page_error(exc)
 
     @app.post("/api/v1/pages/render")
-    def page_render(payload: Dict[str, Any], session: Session = Depends(get_session), _=Depends(require_user)):
+    def page_render(payload: Dict[str, Any], session: Session = Depends(get_session), _=Depends(require_permission("pages:inspect"))):
         from wraith_worker.pages import browser_render
 
         try:
@@ -71,7 +71,7 @@ def register_page_routes(app: FastAPI) -> None:
             _page_error(exc)
 
     @app.post("/api/v1/pages/analyze")
-    def page_analyze(payload: Dict[str, Any], session: Session = Depends(get_session), _=Depends(require_user)):
+    def page_analyze(payload: Dict[str, Any], session: Session = Depends(get_session), _=Depends(require_permission("pages:inspect"))):
         from wraith_worker.inspect import suggest_recipe
         from wraith_worker.pages import fetch_page
 
@@ -96,7 +96,7 @@ def register_page_routes(app: FastAPI) -> None:
         }
 
     @app.post("/api/v1/recipes/probe")
-    def recipe_probe(payload: ProbeRecipeIn, session: Session = Depends(get_session), _=Depends(require_user)):
+    def recipe_probe(payload: ProbeRecipeIn, session: Session = Depends(get_session), _=Depends(require_permission("pages:inspect"))):
         from wraith_worker.engine import run_site, validate_script
 
         try:
@@ -141,7 +141,7 @@ def register_page_routes(app: FastAPI) -> None:
         }
 
     @app.post("/api/v1/pages/inspect")
-    def page_inspect(payload: InspectDomIn, session: Session = Depends(get_session), _=Depends(require_user)):
+    def page_inspect(payload: InspectDomIn, session: Session = Depends(get_session), _=Depends(require_permission("pages:inspect"))):
         from wraith_worker.extract import parse_html
         from wraith_worker.pages import browser_render, fetch_page
 
@@ -170,7 +170,7 @@ def register_page_routes(app: FastAPI) -> None:
         return {"url": page.get("final_url") or payload.url, "selector": payload.selector, "count": len(nodes), "route": page.get("route"), "elements": elements}
 
     @app.post("/api/v1/recipes/validate")
-    def recipe_validate(payload: Dict[str, Any], _=Depends(require_user)):
+    def recipe_validate(payload: Dict[str, Any], _=Depends(require_permission("pages:inspect"))):
         recipe = payload.get("recipe")
         if isinstance(recipe, (dict, list)):
             recipe = yaml.safe_dump(recipe, sort_keys=False, allow_unicode=True, default_flow_style=None)
@@ -184,7 +184,7 @@ def register_page_routes(app: FastAPI) -> None:
 
     # -- workflows ----------------------------------------------------
     @app.post("/api/v1/workflows/validate")
-    def validate_workflow_endpoint(payload: WorkflowValidateIn, _=Depends(require_user)):
+    def validate_workflow_endpoint(payload: WorkflowValidateIn, _=Depends(require_permission("pages:inspect"))):
         errors = validate_workflow(payload.workflow)
         return {"ok": not errors, "errors": errors}
 
@@ -192,7 +192,7 @@ def register_page_routes(app: FastAPI) -> None:
     def preview_workflow_endpoint(
         payload: WorkflowPreviewIn,
         session: Session = Depends(get_session),
-        _=Depends(require_user),
+        _=Depends(require_permission("pages:inspect")),
     ):
         workflow = workflow_or_400(payload.workflow)
         items: List[Item] = []

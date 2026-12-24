@@ -53,7 +53,12 @@ def register_internal_routes(app: FastAPI, factory) -> None:
 
     @app.post("/internal/auth/verify-token")
     def internal_verify_token(payload: Dict[str, Any], _=Depends(require_internal)):
-        from wraith_core.auth import hash_api_token
+        from wraith_core.auth import (
+            effective_permissions,
+            hash_api_token,
+            intersect_permissions,
+            permissions_for_role,
+        )
         from wraith_core.models import ApiToken, User
 
         raw = str((payload or {}).get("token") or "")
@@ -63,16 +68,30 @@ def register_internal_routes(app: FastAPI, factory) -> None:
             token = session.scalar(select(ApiToken).where(ApiToken.token_hash == hash_api_token(raw)))
             if token is None or token.revoked_at is not None:
                 raise HTTPException(status_code=401, detail="Invalid token.")
+            now = utcnow()
+            if token.expires_at is not None:
+                expires = token.expires_at
+                if expires.tzinfo is None:
+                    import datetime as _datetime
+
+                    expires = expires.replace(tzinfo=_datetime.timezone.utc)
+                if expires <= now:
+                    raise HTTPException(status_code=401, detail="Invalid token.")
             user = session.get(User, token.user_id)
             if user is None or not user.enabled:
                 raise HTTPException(status_code=401, detail="Invalid token.")
-            token.last_used_at = utcnow()
+            token.last_used_at = now
             session.commit()
+            permissions = effective_permissions(user)
+            role = token.role_override or user.role
+            if token.role_override:
+                permissions = intersect_permissions(permissions, permissions_for_role(token.role_override))
             return {
                 "ok": True,
                 "user": user.username,
                 "user_id": user.id,
-                "role": token.role_override or user.role,
+                "role": role,
+                "permissions": permissions,
             }
 
     @app.get("/internal/outbox")

@@ -27,11 +27,43 @@ from typing import Any, Dict, Iterable, Optional
 
 from mcp.server.transport_security import TransportSecuritySettings
 
+from wraith_core.auth import PERMISSIONS
 from wraith_mcp.server import mcp
 
 logger = logging.getLogger(__name__)
 
 _PUBLIC_PATHS = ("/health", "/healthz")
+_PROTECTED_RESOURCE_PATHS = ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp")
+
+
+def _mcp_public_url() -> str:
+    return os.getenv("WRAITH_MCP_PUBLIC_URL", "http://localhost:8765/mcp").strip() or "http://localhost:8765/mcp"
+
+
+def _authorization_server_url() -> str:
+    configured = os.getenv("WRAITH_PUBLIC_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    # Local development fallback: the web app proxies /api to the API service.
+    return "http://localhost:3000"
+
+
+def _protected_resource_metadata() -> Dict[str, Any]:
+    public = _mcp_public_url()
+    return {
+        "resource": public,
+        "authorization_servers": [_authorization_server_url()],
+        "bearer_methods_supported": ["header"],
+        "resource_name": "Wraith",
+        "scopes_supported": list(PERMISSIONS),
+    }
+
+
+def _www_authenticate() -> str:
+    public = _mcp_public_url()
+    parts = public.split("/", 3)
+    origin = "/".join(parts[:3]) if len(parts) >= 3 else public.rstrip("/")
+    return f'Bearer resource_metadata="{origin}/.well-known/oauth-protected-resource"'
 
 
 def _header_value(headers: Iterable[Any], name: str) -> Optional[str]:
@@ -130,9 +162,14 @@ class RemoteMCPAuthMiddleware:
                     "configured": True,
                     "transport": "streamable-http",
                     "auth": "account-token",
+                    "oauth": True,
                     "require_https": self.require_https,
                 },
             )
+            return
+
+        if path in _PROTECTED_RESOURCE_PATHS:
+            await _respond(send, 200, _protected_resource_metadata())
             return
 
         if path.rstrip("/") != "/mcp":
@@ -155,18 +192,20 @@ class RemoteMCPAuthMiddleware:
             await _respond(
                 send,
                 401,
-                {"detail": "Invalid or missing personal MCP token."},
-                {"WWW-Authenticate": "Bearer"},
+                {"detail": "Invalid or missing MCP access token."},
+                {"WWW-Authenticate": _www_authenticate()},
             )
             return
 
         headers = [
             (key, value)
             for key, value in scope.get("headers", [])
-            if key.lower() not in (b"x-wraith-actor-user", b"x-wraith-actor-role")
+            if key.lower() not in (b"x-wraith-actor-user", b"x-wraith-actor-role", b"x-wraith-actor-permissions")
         ]
         headers.append((b"x-wraith-actor-user", str(actor["user"]).encode("utf-8")))
         headers.append((b"x-wraith-actor-role", str(actor["role"]).encode("latin-1")))
+        if isinstance(actor.get("permissions"), list):
+            headers.append((b"x-wraith-actor-permissions", ",".join(str(p) for p in actor["permissions"]).encode("latin-1")))
         scope = dict(scope)
         scope["headers"] = headers
         await self.app(scope, receive, send)
