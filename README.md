@@ -129,7 +129,7 @@ ready for that — see the [Quick start guide](services/docs/content/index.md#qu
 ## Contributing
 
 Contributions are welcome! Please read [`CONTRIBUTING.md`](CONTRIBUTING.md),
-[`AGENTS.md`](AGENTS.md) and
+our [`Code of Conduct`](CODE_OF_CONDUCT.md), [`AGENTS.md`](AGENTS.md) and
 [`services/docs/content/coding-practices.md`](services/docs/content/coding-practices.md)
 before opening a pull request.
 
