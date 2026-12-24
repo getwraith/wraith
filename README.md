@@ -20,13 +20,19 @@ and workflows, previews results, and creates scheduled jobs with durable
 delivery. The web app is intentionally small: setup, inspection, CSV/JSON
 exports and manual edits. No built-in chat.
 
-![Wraith job results table and workflow page](services/web/brand/readme-results.webp)
-
 <p align="center">
   <img src="services/web/brand/readme-opencode-demo.gif" alt="Actual OpenCode TUI session using Wraith MCP to retrieve the 14 turtle families from the Scrape This Site iframe demo" width="840">
 </p>
 
-<p align="center"><sub>Actual OpenCode TUI capture · 3× speed · sanitized public demo data · <a href="services/web/brand/readme-opencode-demo.webm">60 fps WebM</a></sub></p>
+<p align="center"><sub>Actual OpenCode TUI capture · 5× speed · sanitized public demo data · <a href="services/web/brand/readme-opencode-demo.webm">60 fps WebM</a></sub></p>
+
+The same Turtle run in the web UI — source recipe, job workflow, and selected results:
+
+![Turtle source recipe in Wraith with Tor egress and 14 sampled items](services/web/brand/readme-turtle-source.webp)
+
+![Turtle job workflow and results timeline in Wraith](services/web/brand/readme-turtle-job.webp)
+
+![Turtle job results table with 14 selected items in Wraith](services/web/brand/readme-turtle-results.webp)
 
 Everything runs in Docker: web app, API, MCP server, docs, PostgreSQL, Tor,
 Caddy (optional TLS edge) and a Go scheduler/delivery worker.
