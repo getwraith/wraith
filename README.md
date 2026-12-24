@@ -22,8 +22,10 @@ exports and manual edits. No built-in chat.
 ![Wraith job results table and workflow page](services/web/brand/readme-results.webp)
 
 <p align="center">
-  <img src="services/web/brand/readme-opencode-demo.gif" alt="OpenCode using Wraith MCP to inspect the Scrape This Site dummy job and display five sanitized results" width="840">
+  <img src="services/web/brand/readme-opencode-demo.gif" alt="Actual OpenCode TUI session using Wraith MCP to retrieve the 14 turtle families from the Scrape This Site iframe demo" width="840">
 </p>
+
+<p align="center"><sub>Actual OpenCode TUI capture · sanitized public demo data · <a href="services/web/brand/readme-opencode-demo.webm">60 fps WebM</a></sub></p>
 
 Everything runs in Docker: web app, API, MCP server, docs, PostgreSQL, Tor,
 Caddy (optional TLS edge) and a Go scheduler/delivery worker.
@@ -118,7 +120,7 @@ url = "http://localhost:8765/mcp"
 bearer_token_env_var = "WRAITH_PAT"
 ```
 
-![OpenCode session showing Wraith MCP tool calls, the dummy Scrape This Site job and sanitized results](services/web/brand/readme-opencode-terminal.webp)
+![Actual OpenCode TUI session showing Wraith MCP retrieving the 14 turtle families from the Scrape This Site iframe demo](services/web/brand/readme-opencode-terminal.webp)
 
 The **Connect** page in the app has copyable setup for every provider. Full
 client setup, HTTPS hosting and stdio fallback are in
