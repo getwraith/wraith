@@ -13,19 +13,20 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/getwraith/wraith" alt="MIT License"></a>
 </p>
 
-Wraith turns your own MCP agent into an anonymous web-collection workspace. Your
-agent inspects pages over Tor, writes repeatable recipes and workflows, runs
-scheduled jobs, and delivers signed results to Slack, Discord or your webhook —
-while Wraith keeps the data, credentials and delivery history on your
-infrastructure. No built-in chat, no per-seat quotas.
+Wraith gives your own MCP agent a private place to collect public web data. Connect
+Claude Code, OpenCode, Codex or another MCP client, point it at a page, and let it
+inspect the site over Tor, write a repeatable recipe and workflow, run a job and
+send the results to Slack, Discord or your own webhook. Everything runs on your
+laptop or server, with your data and credentials staying under your control.
 
 <p align="center">
   <img src="services/web/brand/readme-opencode-demo.gif" alt="OpenCode using Wraith MCP to retrieve the 14 turtle families from the Scrape This Site iframe demo" width="840">
 </p>
 
-<p align="center"><sub>Actual OpenCode TUI capture · 5× speed · <a href="services/web/brand/readme-opencode-demo.webm">60 fps WebM</a></sub></p>
+<p align="center"><sub>OpenCode using Wraith over MCP · 5× speed · <a href="services/web/brand/readme-opencode-demo.webm">60 fps WebM</a></sub></p>
 
-The same Turtle run in Wraith — source recipe, job workflow and results:
+That same turtle run shows up in the web app as a source recipe, a job workflow and
+a results table:
 
 <p align="center">
   <img src="services/web/brand/readme-turtle-source.webp" alt="Turtle source recipe in Wraith" width="840">
@@ -37,47 +38,54 @@ The same Turtle run in Wraith — source recipe, job workflow and results:
   <img src="services/web/brand/readme-turtle-results.webp" alt="Turtle job results in Wraith" width="840">
 </p>
 
-## Why Wraith
+## What you can do with it
 
-- **Agent-native MCP** — remote MCP with OAuth/SSO or personal tokens; the web
-  app is for setup, inspection, exports and manual edits.
-- **Anonymous by default** — per-source Tor egress (or a vetted proxy pool,
-  or explicit direct) enforced by a shared egress layer; no silent fallbacks.
-- **Repeatable collection** — versioned recipes and workflows, previews,
-  scheduled jobs, persisted results and CSV/JSON export.
-- **Safe delivery** — encrypted webhook/Slack/Discord destinations, HMAC-signed
-  webhooks, timestamped signatures, retries and idempotency keys.
-- **Built for teams** — roles and per-user permissions, OIDC SSO with group
-  mapping, invitation links, ownership handover on offboarding and an audit log.
-- **One container** — web, API, MCP, scheduler, PostgreSQL, Tor, docs and
-  reverse proxy all run as a single self-hosted image.
+- **Work through your agent** — the remote MCP server handles OAuth/SSO sign-in and
+  personal tokens. The web app is there when you want to check state, inspect
+  results, export data or make manual edits.
+- **Choose how traffic leaves** — each source can use Tor, a vetted proxy pool or an
+  explicit direct connection. Tor and the proxy pool fail closed, and the choice is
+  made per source.
+- **Build collections that repeat** — turn a page into a versioned recipe and
+  workflow, preview the output against a sample, schedule jobs and keep results in
+  one place. Export anything as CSV or JSON.
+- **Deliver results safely** — send output to Slack, Discord or a generic webhook.
+  Webhook destinations are encrypted at rest and their requests are signed with a
+  timestamped HMAC so your receiver can verify them.
+- **Bring your team** — give people viewer, operator or admin roles, narrow their
+  permissions per user, connect an OIDC provider and map groups to roles. Invitation
+  links help teammates join, and an admin can take over a departing user's sources,
+  jobs and channels.
+- **Run it as one container** — the web app, API, MCP server, scheduler, PostgreSQL,
+  Tor, docs and reverse proxy are all bundled in a single image.
 
 ## Quick start
 
-Requires Docker with Compose v2. No clone or `.env` is needed — internal
-secrets, the database and Tor state are created under `/data` on first start.
+You need Docker with Compose v2. The container creates its own internal secrets,
+database and Tor state under `/data` the first time it starts.
 
 ```bash
 docker run -d --name wraith -p 8080:8080 -v wraith-data:/data \
   ghcr.io/getwraith/wraith:latest
 ```
 
-Open **http://localhost:8080** and complete the `/setup` wizard to create the
-workspace, first admin account and optional team invitations.
+Open **http://localhost:8080** and the setup wizard will help you create your
+workspace, the first admin account and any initial team invitations.
 
-- Docs: http://localhost:8080/docs/
-- MCP endpoint: `http://localhost:8080/mcp`
-- Pin a release: `ghcr.io/getwraith/wraith:app-v0.3.0`
-- Optional setup protection: add `-e WRAITH_SETUP_TOKEN=…` before first start
+- Docs live at http://localhost:8080/docs/
+- The MCP endpoint is `http://localhost:8080/mcp`
+- To pin a version, use `ghcr.io/getwraith/wraith:app-v0.3.0`
+- For an extra layer of protection during first-run setup, start with
+  `-e WRAITH_SETUP_TOKEN=…`
 
-Prefer Compose? One service, one command:
+If you prefer Compose, it's one service and one command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/getwraith/wraith/main/compose.quickstart.yaml -o compose.quickstart.yaml
 docker compose -f compose.quickstart.yaml up -d
 ```
 
-### Install the CLI and connect an agent
+### Connect the CLI and an agent
 
 ```bash
 npm install -g @getwraith/cli
@@ -86,15 +94,15 @@ wraith setup --client opencode \
 wraith status --token <personal-token> --app-url http://localhost:8080
 ```
 
-Supported clients: `opencode`, `claude-code`, `claude-desktop`, `codex`, `cursor`,
-`vscode`, `windsurf`, `gemini`, `mistral`, plus `--client auto` detection.
-OAuth-capable clients can instead connect to `http://localhost:8080/mcp` and
-sign in through Wraith (including SSO). Create or revoke personal tokens under
-**Settings → Your MCP access tokens**.
+`wraith setup` works with `opencode`, `claude-code`, `claude-desktop`, `codex`,
+`cursor`, `vscode`, `windsurf`, `gemini` and `mistral`; `--client auto` picks an
+installed client for you. Clients that support OAuth can also connect straight to
+`http://localhost:8080/mcp` and sign in through Wraith, including SSO. You can
+create or revoke personal tokens anytime under **Settings → Your MCP access tokens**.
 
-### Hosting
+### Put it online
 
-Run the same container behind your TLS reverse proxy and set the public URLs:
+Run the same container behind your TLS reverse proxy and tell it your public URLs:
 
 ```bash
 docker run -d --name wraith -p 127.0.0.1:8080:8080 -v wraith-data:/data \
@@ -103,29 +111,29 @@ docker run -d --name wraith -p 127.0.0.1:8080:8080 -v wraith-data:/data \
   ghcr.io/getwraith/wraith:latest
 ```
 
-Add the usual `OIDC_*` variables for SSO. For the bundled Caddy TLS profile with
-separately scaled services, use `compose.release.yaml` and `.env.example`
-(see [Quick start](services/docs/content/index.md#quick-start)).
+Add your `OIDC_*` variables to enable SSO. If you'd rather run separate services
+behind the bundled Caddy TLS edge, `compose.release.yaml` and `.env.example` are
+ready for that — see the [Quick start guide](services/docs/content/index.md#quick-start).
 
 ## Documentation
 
-- [First-time setup](services/docs/content/setup.md) — wizard, invites, SSO claiming, ownership handover
+- [First-time setup](services/docs/content/setup.md) — wizard, invites, SSO on first login, ownership handover
 - [Connect an agent](services/docs/content/mcp.md) — MCP clients, OAuth/SSO and tokens
-- [Team, SSO and access](services/docs/content/team-and-access.md) — roles, per-user permissions, groups, egress
+- [Team, SSO and access](services/docs/content/team-and-access.md) — roles, per-user permissions, groups and egress
 - [Recipes and fields](services/docs/content/extracting-fields.md)
 - [Workflows and jobs](services/docs/content/workflow-language.md)
 - [Channels and delivery](services/docs/content/delivery.md) — signed webhooks, Slack/Discord, payloads and retries
-- [Agent reference](services/docs/content/agent-guide.md) — tool contract and canonical agent flow
-- [Architecture](services/docs/content/architecture.md) — services, run flow and data model
+- [Agent reference](services/docs/content/agent-guide.md) — the MCP tools and a typical build flow
+- [Architecture](services/docs/content/architecture.md) — services, request flow and data model
 
 ## Contributing
 
-Contributions are welcome. Read [`CONTRIBUTING.md`](CONTRIBUTING.md),
+Contributions are welcome! Please read [`CONTRIBUTING.md`](CONTRIBUTING.md),
 [`AGENTS.md`](AGENTS.md) and
 [`services/docs/content/coding-practices.md`](services/docs/content/coding-practices.md)
 before opening a pull request.
 
-For local development, clone the repository and build the stack from source:
+To run Wraith from source:
 
 ```bash
 git clone https://github.com/getwraith/wraith.git
@@ -136,24 +144,24 @@ docker compose up -d --build
 make test
 ```
 
-The monorepo keeps services under `services/` (api, worker, mcp, orchestrator,
-web, docs, cli, allinone) and shared Python under `packages/core/`.
+Services live under `services/` (api, worker, mcp, orchestrator, web, docs, cli,
+allinone) and shared Python code lives in `packages/core/`.
 
 ## Releases
 
-Releases follow Conventional Commits and are created automatically:
+Releases are cut automatically from Conventional Commits:
 
-- **App** — `app-vX.Y.Z` tags publish the all-in-one image and component images
-  to `ghcr.io/getwraith/wraith*` (including the bundled Caddy edge).
-- **CLI** — `cli-vX.Y.Z` tags publish `@getwraith/cli` to npm and attach an
-  offline tarball to the GitHub Release.
+- **App** — `app-vX.Y.Z` tags build and push the all-in-one image and the component
+  images to `ghcr.io/getwraith/wraith*`, including the Caddy edge image.
+- **CLI** — `cli-vX.Y.Z` tags publish `@getwraith/cli` to npm and attach an offline
+  tarball to the GitHub Release.
 
-See [Releases](https://github.com/getwraith/wraith/releases) for notes and
-artefacts.
+Head to [Releases](https://github.com/getwraith/wraith/releases) for notes and
+downloads.
 
 ## Security and license
 
-Please report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
-Do not open public issues containing secrets, personal data or exploit details.
+Think you've found a vulnerability? Please follow [`SECURITY.md`](SECURITY.md) for
+private reporting and secret handling.
 
 Wraith is released under the [MIT License](LICENSE).
