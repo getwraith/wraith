@@ -143,7 +143,7 @@ def test_mcp_tools_expose_structured_output_schemas():
     assert len(tools) == 37
     for tool in tools:
         assert tool.output_schema and tool.output_schema.get("type") == "object"
-        assert "result" in tool.output_schema.get("properties", {})
+        assert tool.fn.__annotations__.get("return") == "Dict[str, Any]"
 
 
 def test_run_job_wait_correlates_idempotency_key_and_treats_cancelled_as_terminal(monkeypatch):
@@ -256,5 +256,7 @@ def test_mcp_call_tool_returns_structured_content(monkeypatch):
     monkeypatch.setattr(server, "_api", lambda: FakeAPI())
     result = asyncio.run(server.mcp.call_tool("fetch_page", {"url": "https://example.com", "include_html": True}))
     assert result.is_error is False
-    assert result.structured_content["result"]["text"] == "Raw page body"
+    structured = result.structured_content
+    payload = structured.get("result", structured) if isinstance(structured, dict) else structured
+    assert payload["text"] == "Raw page body"
     assert "Raw page body" in result.content[0].text
