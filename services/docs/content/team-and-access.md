@@ -145,26 +145,65 @@ or pass an existing token with `--token` / `WRAITH_PAT`.
 Each source chooses its network path:
 
 - **Tor (default):** anonymous via Tor, fails closed. No proxy or direct
-  fallback.
+  fallback. Tor exits are public and widely blocklisted by anti-bot/CDN
+  providers, so Tor is best for privacy-sensitive low/medium-volume public
+  pages, not high-volume scraping of protected sites. Use HTTPS only, never
+  send credentials through a scraping route, and do not treat Tor as
+  undetectable or as a way around access controls.
+  - Wraith isolates Tor streams per source/job by passing a hashed SOCKS auth
+    token (`IsolateSOCKSAuth`), so separate sources/jobs do not share circuits
+    by accident. Set `TOR_STREAM_ISOLATION=0` only for diagnosis.
+  - Circuit rotation waits out Tor's `NEWNYM` rate limit
+    (`TOR_MIN_RENEW_INTERVAL`, default 10.5s; request/interval thresholds default
+    to 20 requests / 120s) and rotates on failures per host rather than
+    disabling Tor globally. Bridges help with censorship of Tor itself, not with
+    target-side exit blocking.
 - **Vetted proxy pool:** rotates through enabled proxy endpoints from
-  **Settings → Proxy pool**. If no proxy is enabled, the run fails; it never
-  silently falls back to Tor or direct.
+  **Settings → Proxy pool**. If no matching proxy is available, the run fails;
+  it never silently falls back to Tor or direct.
+  - Each endpoint can carry a **provider**, **tags** (for example `eu`,
+    `residential`, `sticky`), **country** and **ASN**. Testing a proxy checks
+    reachability through an IP-info endpoint, updates latency, and fills empty
+    country/ASN fields when the provider returns them.
+  - Endpoints are **health-scored** from success/failure history and latency;
+    failures trigger exponential cool-downs, and selection favours healthier
+    proxies. Health counters, cool-down expiry and last success/failure are
+    stored per endpoint and shown in Settings.
+  - Per-source **proxy selector** (optional): comma-separated terms matched
+    against provider, tags, country, ASN or proxy name. Leave blank to use all
+    enabled endpoints. Example: `residential, DE`; a source with no matching
+    endpoint fails closed.
+  - Per-job **proxy session**: `rotate` (default) picks a health-weighted proxy
+    per request; `sticky` keeps one proxy for the whole job run, which is safer
+    for consent flows, multi-step pagination or session consistency. A manual
+    run can override the job setting; per-source selectors and cool-downs still
+    apply.
+  - **Vetting and lawful use:** only add proxies you are authorised to use.
+    Check the provider's IP provenance and user consent, contract/terms, data
+    logging and residency, geography and applicable law. Avoid unconsented
+    residential/botnet proxies and free proxy lists; they are unreliable and
+    can intercept or inject traffic. Wraith ships **no** bundled/free proxy
+    lists and never fetches them automatically. A proxy operator can see your
+    origin address and traffic metadata even when the target does not.
 - **Direct (no anonymity):** bypasses anonymous egress. Target sites see the
   server's address. Use only for public/trusted targets. Set
   `ALLOW_DIRECT_EGRESS=0` to disable this option for the whole instance.
 
 When an agent sets up a source, it should ask which access mode that source
 should use unless the operator already specified it, then pass the choice
-explicitly. Agents must not silently assume Tor or change modes.
+explicitly (including `proxy_selector` for `proxies`). Agents must not silently
+assume Tor or change modes.
 
-Wraith ships no free/bundled proxy lists. Only add proxies you trust. Proxy
-credentials are encrypted at rest with the session secret; the UI shows only
-host, port, status and latency. Test checks reachability through the proxy to an
-IP echo endpoint without exposing credentials.
+Proxy credentials are encrypted at rest with the session secret; the UI shows
+host, port, status, latency, provider/tags/geo/ASN and health, never passwords.
+Test errors are sanitized before display. Run egress metrics (`requests`,
+`block_rate`, `challenge_rate`, `tor_renews`, per-route counts) are stored on
+runs for tuning and diagnostics.
 
 The global `EGRESS_MODE`, `PROXY_POOL_ENABLED` and
 `EGRESS_ALLOW_PROXY_FALLBACK` defaults affect non-source operations (page
 inspection tools) and legacy paths; compose defaults proxy fallback off.
+
 
 ## Audit log
 

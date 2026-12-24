@@ -29,7 +29,8 @@ Tor routes traffic through three relays (guard → middle → exit). The destina
 ### Strengths
 - **Origin privacy without a vendor account.** No per-request contract with a proxy broker, and no origin IP disclosure to the target.
 - **Fail-closed architecture.** If Tor is down and fallbacks are disabled, requests fail rather than leaking the server IP. Wraith keeps `EGRESS_ALLOW_DIRECT_FALLBACK=false` for this reason.
-- **Circuit rotation.** `SIGNAL NEWNYM` asks for a fresh circuit/exit; Wraith rotates after failures and waits out Tor's NEWNYM rate limit (`EgressClient.rotate_circuit`).
+- **Circuit rotation.** `SIGNAL NEWNYM` asks for a fresh circuit/exit; Wraith rotates after failures and waits out Tor's NEWNYM rate limit (`EgressClient.rotate_circuit`, configurable via `TOR_MIN_RENEW_INTERVAL`, default 10.5s). Rotation is careful: per-host failure isolation, request/interval thresholds, and browser starts only renew when the rate limit allows.
+- **Per-source/job stream isolation.** Wraith passes a hashed SOCKS auth token per source or job (`IsolateSOCKSAuth` + `TOR_STREAM_ISOLATION=1`) so unrelated sources/jobs do not accidentally share a Tor circuit.
 
 ### Limits and real risks
 - **Tor exits are public.** The Tor Project publishes exit lists and a DNS lookup service so destinations can identify Tor traffic; many anti-abuse feeds import the same lists. “Anonymous” does not mean “invisible” — the target can know it is Tor and block it.
@@ -37,7 +38,7 @@ Tor routes traffic through three relays (guard → middle → exit). The destina
 - **Slow and variable latency.** Circuit setup and exit congestion cause timeouts, `ERR_CONNECTION_CLOSED`/TLS handshake failures. Expect retries and occasional site-specific bad exits.
 - **Not Tor Browser.** Python/Patchright over SOCKS speaks a normal Chromium/Python fingerprint from one exit; it does not inherit Tor Browser's uniform fingerprint or user base. TLS/JA3 and canvas/WebGL quirks remain visible.
 - **NEWNYM is throttled.** Tor rate-limits circuit changes (commonly ~10 s). Rapidly retrying with a “new circuit” often reuses the old exit. Wraith spaces rotations and only retries transient errors; do not hammer NEWNYM.
-- **Blocked by default on many sites.** Cloudflare/DataDome/Akamai challenge Tor exits aggressively. Tor is best for low/medium-protection public pages and privacy-sensitive one-off fetches, not high-volume scraping of protected sites.
+- **Blocked by default on many sites.** Cloudflare/DataDome/Akamai challenge Tor exits aggressively, and a relatively small pool of public exit IPs is widely blocklisted (Onionoo reported ~3,000 exit-flagged relays and the bulk exit list ~1,350 IPs in Dec 2026). Tor is best for low/medium-protection public pages and privacy-sensitive one-off fetches, not high-volume scraping of protected sites. Wraith records per-run block/challenge rates and status counts in `egress_metrics` so operators can see when a target is rejecting the route instead of blindly increasing retries.
 - **Proxy fallback can be worse than Tor.** A proxy pool fetched “via Tor” or from free lists may be low-quality, injected or malicious. Only enable proxy fallback with a vetted provider and understand the trust change.
 
 **Guideline:** default to Tor where it works and the task is privacy-sensitive; surface “blocked/unavailable” rather than adding a silent direct path; never claim Tor makes scraping undetectable.
@@ -45,6 +46,13 @@ Tor routes traffic through three relays (guard → middle → exit). The destina
 ---
 
 ## 3. Proxy alternatives for scraping
+
+> **Vetting and lawful use:** only add proxies you are authorised to use. Confirm
+> the provider's IP provenance (informed user consent, never botnet/infected
+> hosts), contract/terms, data logging and residency, geography and applicable
+> law. Wraith ships no bundled/free proxy lists and never fetches them
+> automatically. A proxy operator can see your origin address and traffic
+> metadata even when the target only sees the proxy.
 
 | Type | How it looks to a site | Speed / cost | Best use | Risks / notes |
 |---|---|---|---|---|
@@ -59,6 +67,28 @@ Tor routes traffic through three relays (guard → middle → exit). The destina
 | **Tor bridges / WebTunnel / Snowflake** | Unlisted bridges, censorship resistance | Slow | Reaching Tor in censored networks | Not a scraping scale/rotation solution; respect bridge purpose |
 
 Commercial residential/mobile providers exist (examples: Bright Data, Oxylabs, Decodo/Smartproxy, IPRoyal, SOAX, NetNut, Webshare). They are **not interchangeable**: evaluate IP pool provenance and consent, ASN/geo mix, sticky-session controls, rotation granularity, block/failure reporting, data/logging policy and price per GB. A provider that cannot explain where IPs come from (or sources from undisclosed SDKs) is a liability — see the botnet/consent research below.
+
+### Wraith proxy pool controls
+
+Each operator-supplied endpoint stores `provider`, `tags`, `country`, `asn`,
+`success_count`, `failure_count`, `consecutive_failures`, `cooldown_until`,
+`last_success_at` and `last_failure_at`. The Settings table shows provider,
+tags, country/ASN, a 0–100 health score, success rate and cool-down state; the
+Test action probes reachability/IP-info and fills empty country/ASN fields.
+
+- **Per-source selector:** `proxy_selector` is a comma-separated list matched
+  against provider, tags, country, ASN or proxy name; blank uses all enabled
+  endpoints. No match fails closed.
+- **Sticky vs rotate:** a job's `proxy_session` is `rotate` (health-weighted
+  proxy per request) or `sticky` (one proxy for the whole job run, useful for
+  consent/multi-step sessions). Manual runs can override it per run.
+- **Health and cool-downs:** selection weights reliability and latency; failures
+  increment consecutive failures, apply exponential cool-downs and are persisted
+  independently of the scrape transaction. Healthy proxies recover after a
+  success.
+- **Metrics:** run `egress_metrics` record request counts, status codes, block
+  rate and challenge rate per route (including Tor renewals) without storing
+  proxied credentials or page content.
 
 ### Choosing a route
 - **Start with the least invasive route that works**: official API/sitemap → direct public fetch via Tor (default Wraith mode) → browser engine via Tor for JS-heavy pages → vetted rotating/sticky proxy only if the target requires it and terms allow.
@@ -106,14 +136,17 @@ Guidelines for the browser engine:
 | Control | Location | Behaviour |
 |---|---|---|
 | Fail-closed egress | `packages/core/anonymity/egress.py`, `.env` | Default `EGRESS_MODE=tor`; `EGRESS_ALLOW_DIRECT_FALLBACK=false`; proxy fallback opt-in; cookies stripped; `trust_env=False` |
-| Circuit rotation | `packages/core/anonymity/tor.py`, `packages/core/anonymity/egress.py` | `SIGNAL NEWNYM` on failure; `rotate_circuit()` waits out Tor's rate limit; per-host failure tracking no longer disables Tor globally |
+| Circuit rotation | `packages/core/anonymity/tor.py`, `packages/core/anonymity/egress.py` | `SIGNAL NEWNYM` on failure with `TOR_MIN_RENEW_INTERVAL` (10.5s default); per-host failure tracking; does not disable Tor globally |
+| Tor stream isolation | `services/worker/wraith_worker/egress_resolver.py`, `packages/core/anonymity/tor.py` | Hash-based SOCKS auth token per source/job + `IsolateSOCKSAuth` |
+| Proxy pool controls | `services/api/wraith_api/routers/proxies.py`, `services/worker/wraith_worker/egress_resolver.py` | Provider/tags/country/ASN, health scoring, persistent success/failure + exponential cool-downs, per-source `proxy_selector`, per-job `rotate`/`sticky` session |
+| Egress metrics | `packages/core/anonymity/egress.py`, `services/worker/wraith_worker/executor.py` | Per-run `egress_metrics`: requests, failures, blocked/challenge counts + rates, status counts, route counts, Tor renewals |
 | Stealth browser | `services/worker/wraith_worker/browser_engine.py`, `browser_runtime.py` | Patchright primary, Playwright fallback; no UA/header injection in stealth mode; transient navigation retries with fresh circuit |
 | JS settling + consent | `services/worker/wraith_worker/pages.py`, `consent.py` | Waits for meaningful content; rejects thin shells; dismisses common consent banners |
 | Error sanitisation | `services/mcp/wraith_mcp/errors.py`, `wraith_worker/pages.py` | Internal Tor/TLS/SOCKS/browser errors never reach model or operator UI; details stay in server logs |
 | Public scrape regression | `scripts/scrape_matrix.py`, `scripts/scrape_targets.json` | Live matrix across static, JS, SPA, table, JSON and ecommerce targets |
 
 ### Gaps / future improvements to consider
-- Proxy pool health scoring/ASN diversity and sticky-session support are minimal; validate providers before enabling fallback.
+- Proxy provider/ASN diversity reporting and per-source concurrency limits remain limited; validate providers before enabling fallback.
 - HTTP engine uses `requests` TLS shape; consider TLS-impersonation only if a compliant target needs it and tests confirm no regression.
 - Headless deployment: evaluate Xvfb/headful Chrome or a hardened remote browser when Chrome-specific anti-bot checks matter.
 - Add challenge-page classification metrics (CAPTCHA/Cloudflare/DataDome markers) without exposing internals to users.

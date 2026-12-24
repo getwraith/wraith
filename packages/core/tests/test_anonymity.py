@@ -9,9 +9,13 @@ from anonymity.egress import EgressClient, EgressError, Route
 from anonymity.proxy_pool import (
     Proxy,
     ProxyPool,
+    compute_health_score,
+    normalize_tags,
     parse_proxy_line,
     parse_proxy_list,
+    redact_proxy_url,
 )
+from anonymity.tor import isolated_socks_url
 from anonymity.useragents import (
     USER_AGENTS,
     random_headers,
@@ -464,3 +468,48 @@ class TestRequestPath:
         monkeypatch.setattr(client, "_send", fake_send)
         with pytest.raises(EgressError):
             client.get("https://example.com/", retries=2)
+
+
+class TestProxyHealthAndMetrics:
+    def test_health_score_rewards_reliability_and_penalises_cooldown(self):
+        good = compute_health_score(9, 1, latency_ms=150)
+        poor = compute_health_score(1, 9, latency_ms=4000)
+        assert good > poor
+        cooling = compute_health_score(
+            10, 0, latency_ms=100, cooldown_until=time.time() + 60
+        )
+        assert cooling <= 10
+
+    def test_tags_are_normalised_and_proxy_urls_redacted(self):
+        assert normalize_tags([" EU ", "residential", "eu", ""]) == ["eu", "residential"]
+        assert redact_proxy_url("socks5h://user:secret@proxy.example.com:1080") == "socks5h://proxy.example.com:1080"
+
+    def test_socks_isolation_is_deterministic_and_hides_scope_name(self):
+        first = isolated_socks_url("socks5h://127.0.0.1:9050", "source:7")
+        second = isolated_socks_url("socks5h://127.0.0.1:9050", "source:7")
+        other = isolated_socks_url("socks5h://127.0.0.1:9050", "job:2:source:7")
+        assert first == second
+        assert first != other
+        assert first.startswith("socks5h://wraith-") and first.endswith("@127.0.0.1:9050")
+        assert "source" not in first
+
+    def test_egress_metrics_count_blocks_and_challenges(self, monkeypatch):
+        client = make_client(mode="tor", tor=FakeTor(True), pool=FakePool())
+        monkeypatch.setattr(
+            client,
+            "_send",
+            lambda *args, **kwargs: FakeResponse(403, text="Just a moment..."),
+        )
+        response = client.get("https://protected.example/", retries=1)
+        assert response.status_code == 403
+        metrics = client.metrics()
+        assert metrics["requests"] == 1
+        assert metrics["blocked"] == 1
+        assert metrics["challenges"] == 1
+        assert metrics["block_rate"] == 1.0
+        assert metrics["challenge_rate"] == 1.0
+        assert metrics["blocked_by_route"]["tor"] == 1
+        client.record_external_response("proxy", 429, "Too many requests")
+        metrics = client.metrics()
+        assert metrics["requests"] == 2 and metrics["blocked"] == 2
+        assert metrics["block_rate"] == 1.0

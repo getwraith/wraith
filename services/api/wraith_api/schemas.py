@@ -43,6 +43,7 @@ class SourceIn(BaseModel):
     recipe: str
     engine: str = "http"
     egress_mode: str = "tor"
+    proxy_selector: str = ""
     interval_minutes: int = 0
     enabled: bool = True
     note: str = ""
@@ -54,6 +55,7 @@ class SourcePatch(BaseModel):
     recipe: Optional[str] = None
     engine: Optional[str] = None
     egress_mode: Optional[str] = None
+    proxy_selector: Optional[str] = None
     interval_minutes: Optional[int] = None
     enabled: Optional[bool] = None
     note: str = ""
@@ -77,6 +79,7 @@ class JobIn(BaseModel):
     workflow: str
     channel_ids: List[int] = Field(default_factory=list)
     dispatch_mode: str = "inherit"
+    proxy_session: str = "rotate"
     interval_minutes: int = 0
     enabled: bool = True
     note: str = ""
@@ -89,6 +92,7 @@ class JobPatch(BaseModel):
     workflow: Optional[str] = None
     channel_ids: Optional[List[int]] = None
     dispatch_mode: Optional[str] = None
+    proxy_session: Optional[str] = None
     interval_minutes: Optional[int] = None
     enabled: Optional[bool] = None
     note: str = ""
@@ -145,6 +149,10 @@ class ProxyIn(BaseModel):
     username: Optional[str] = None
     password: Optional[str] = None
     enabled: bool = True
+    provider: str = ""
+    tags: List[str] = Field(default_factory=list)
+    country: str = ""
+    asn: str = ""
 
 
 class ProxyPatch(BaseModel):
@@ -155,6 +163,10 @@ class ProxyPatch(BaseModel):
     username: Optional[str] = None
     password: Optional[str] = None
     enabled: Optional[bool] = None
+    provider: Optional[str] = None
+    tags: Optional[List[str]] = None
+    country: Optional[str] = None
+    asn: Optional[str] = None
 
 
 class ProbeRecipeIn(BaseModel):

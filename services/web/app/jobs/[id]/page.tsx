@@ -34,6 +34,7 @@ export default function JobDetail() {
   const [preview, setPreview] = useState<any>(null);
   const [channels, setChannels] = useState<any[]>([]);
   const [selectedChannels, setSelectedChannels] = useState<number[]>([]);
+  const [proxySession, setProxySession] = useState("rotate");
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [selectedRun, setSelectedRun] = useState<any>(null);
   const [error, setError] = useState("");
@@ -47,6 +48,7 @@ export default function JobDetail() {
       setWorkflow(d.job.workflow);
       setChannels(c.channels);
       setSelectedChannels(d.job.channel_ids);
+      setProxySession(d.job.proxy_session || "rotate");
       setSelectedRunId((current) => (current && d.job.runs?.some((run: any) => run.id === current) ? current : d.job.latest_run_id ?? null));
     })
     .catch((e) => setError(String(e)))
@@ -126,7 +128,12 @@ export default function JobDetail() {
                 <td>{run.items_found}</td><td>{run.items_selected}</td><td className="muted small">{formatDateTime(run.started_at)}</td>
                 <td><div className="row" style={{ gap: ".3rem" }}><button className="btn btn-small" onClick={() => runAction(run.id, "retry")} disabled={busy || run.status === "running"} title="Rerun this job — reprocesses existing items"><RotateCcw size={12} strokeWidth={2} aria-hidden="true" />Retry</button>{run.status === "running" && <button className="btn btn-small danger" onClick={() => runAction(run.id, "cancel")} disabled={busy}><XCircle size={12} strokeWidth={2} aria-hidden="true" />Cancel</button>}</div></td>
               </tr>
-            ))}</tbody></table> : <EmptyState icon="chart-color" title="No runs yet" compact>The first run will show its counts and status here.</EmptyState>}</section>
+            ))}</tbody></table> : <EmptyState icon="chart-color" title="No runs yet" compact>The first run will show its counts and status here.</EmptyState>}
+            {selectedRun?.egress_metrics?.totals && (() => {
+              const m = selectedRun.egress_metrics.totals;
+              return <p className="hint" style={{ marginTop: ".6rem" }}>Egress for run #{selectedRun.id}: {m.requests ?? 0} requests · block rate {Math.round((m.block_rate || 0) * 100)}% · challenge rate {Math.round((m.challenge_rate || 0) * 100)}% · {m.tor_renews ?? 0} Tor renewals</p>;
+            })()}
+          </section>
         </div>
         <aside className="stack">
           <section className="panel"><div className="panel-head"><h2>Revisions</h2></div>{detail.revisions?.map((rev: any) => <div className="revision" key={rev.revision}><span>v{rev.revision} · {rev.note}</span><span className="muted small">{formatDateTime(rev.created_at)}</span></div>)}</section>
@@ -134,6 +141,16 @@ export default function JobDetail() {
             {channels.length === 0 ? <p className="muted small">No channels. <a href="/channels">Create one.</a></p> : channels.map((channel) => <label key={channel.id} style={{ display: "flex", gridTemplateColumns: "auto 1fr", alignItems: "center", gap: ".5rem", padding: ".3rem 0" }}><input style={{ width: "auto" }} type="checkbox" checked={selectedChannels.includes(channel.id)} onChange={(e) => setSelectedChannels(e.target.checked ? [...selectedChannels, channel.id] : selectedChannels.filter((cid) => cid !== channel.id))} /><span>{channel.name} <span className="small muted">({channel.type})</span></span></label>)}
             <button className="btn btn-small" style={{ marginTop: ".5rem" }} onClick={async () => { setBusy(true); setError(""); try { await api(`/api/v1/jobs/${id}`, { method: "PATCH", body: JSON.stringify({ channel_ids: selectedChannels }) }); setStatus("Delivery channels saved."); await load(); } catch (e) { setError(String(e)); } finally { setBusy(false); } }} disabled={busy}>Save channels</button>
             <p className="muted small" style={{ marginTop: ".5rem" }}>Delivery: {detail.dispatch_mode}.</p>
+          </section>
+          <section className="panel"><div className="panel-head"><h2>Proxy session</h2></div>
+            <label style={{ display: "grid", gap: ".25rem", fontSize: ".72rem", color: "var(--brand-mist)" }}>For sources using the proxy pool
+              <select value={proxySession} onChange={(e) => setProxySession(e.target.value)}>
+                <option value="rotate">Rotate per request</option>
+                <option value="sticky">Sticky — one proxy per job run</option>
+              </select>
+            </label>
+            <p className="muted small" style={{ marginTop: ".5rem" }}>Sticky holds one health-weighted proxy for the run; rotate picks a new proxy per request. Per-source selectors and cool-downs still apply.</p>
+            <button className="btn btn-small" style={{ marginTop: ".5rem" }} onClick={async () => { setBusy(true); setError(""); try { await api(`/api/v1/jobs/${id}`, { method: "PATCH", body: JSON.stringify({ proxy_session: proxySession }) }); setStatus("Proxy session saved."); await load(); } catch (e) { setError(String(e)); } finally { setBusy(false); } }} disabled={busy}>Save proxy session</button>
           </section>
           <section className="panel"><div className="panel-head"><h2>Danger</h2></div><button className="btn danger" onClick={async () => { if (!confirm(`Delete ${detail.name}?`)) return; await api(`/api/v1/jobs/${id}`, { method: "DELETE" }); router.push("/jobs"); }}><Trash2 size={14} strokeWidth={2} aria-hidden="true" />Delete job</button></section>
         </aside>

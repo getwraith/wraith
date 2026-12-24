@@ -47,6 +47,8 @@ def register_job_routes(app: FastAPI) -> None:
         workflow = workflow_or_400(payload.workflow)
         if payload.dispatch_mode not in ("inherit", "digest", "per_item"):
             raise HTTPException(status_code=400, detail="Unknown dispatch mode.")
+        if payload.proxy_session not in ("rotate", "sticky"):
+            raise HTTPException(status_code=400, detail="proxy_session must be rotate or sticky.")
         if not payload.name.strip() or len(payload.name) > 100:
             raise HTTPException(status_code=400, detail="Name is required and must be 100 characters or fewer.")
         if session.scalar(select(Job).where(Job.name == payload.name.strip())):
@@ -65,6 +67,7 @@ def register_job_routes(app: FastAPI) -> None:
             interval_minutes=int(payload.interval_minutes),
             workflow_yaml=payload.workflow,
             dispatch_mode=payload.dispatch_mode,
+            proxy_session=payload.proxy_session,
             next_run_at=utcnow() + datetime.timedelta(minutes=int(payload.interval_minutes))
             if payload.interval_minutes and payload.enabled
             else None,
@@ -81,7 +84,7 @@ def register_job_routes(app: FastAPI) -> None:
             session.add(JobSource(job_id=job.id, source_id=source_id))
         for channel_id in sorted(set(payload.channel_ids)):
             session.add(JobChannel(job_id=job.id, channel_id=channel_id))
-        record_audit(session, actor, "job.create", "job", job.id, {"name": job.name})
+        record_audit(session, actor, "job.create", "job", job.id, {"name": job.name, "proxy_session": job.proxy_session})
         session.commit()
         session.refresh(job)
         return {"job": job_out(job, session)}
@@ -129,6 +132,10 @@ def register_job_routes(app: FastAPI) -> None:
         job.dispatch_mode = payload.dispatch_mode or job.dispatch_mode
         if job.dispatch_mode not in ("inherit", "digest", "per_item"):
             raise HTTPException(status_code=400, detail="Unknown dispatch mode.")
+        if payload.proxy_session is not None:
+            if payload.proxy_session not in ("rotate", "sticky"):
+                raise HTTPException(status_code=400, detail="proxy_session must be rotate or sticky.")
+            job.proxy_session = payload.proxy_session
         if payload.workflow is not None:
             job.workflow_yaml = payload.workflow
             if workflow_changed:
@@ -158,7 +165,7 @@ def register_job_routes(app: FastAPI) -> None:
             if job.enabled and job.interval_minutes > 0
             else None
         )
-        record_audit(session, actor, "job.update", "job", job.id, {"name": job.name})
+        record_audit(session, actor, "job.update", "job", job.id, {"name": job.name, "proxy_session": job.proxy_session})
         session.commit()
         session.refresh(job)
         return {"job": job_out(job, session)}
@@ -392,16 +399,21 @@ def register_job_routes(app: FastAPI) -> None:
         if isinstance(payload, dict) and "reprocess_existing" in payload:
             value = payload.get("reprocess_existing")
             reprocess = value.strip().lower() in ("1", "true", "yes", "on") if isinstance(value, str) else bool(value)
-        event = OutboxEvent(
-            topic="run.job",
-            payload={
-                "job_id": job_id,
-                "idempotency_key": f"job:{job_id}:{secrets.token_hex(8)}",
-                "reprocess_existing": reprocess,
-            },
-        )
+        proxy_session = None
+        if isinstance(payload, dict) and payload.get("proxy_session") is not None:
+            proxy_session = str(payload.get("proxy_session")).strip().lower()
+            if proxy_session not in ("rotate", "sticky"):
+                raise HTTPException(status_code=400, detail="proxy_session must be rotate or sticky.")
+        event_payload: Dict[str, Any] = {
+            "job_id": job_id,
+            "idempotency_key": f"job:{job_id}:{secrets.token_hex(8)}",
+            "reprocess_existing": reprocess,
+        }
+        if proxy_session:
+            event_payload["proxy_session"] = proxy_session
+        event = OutboxEvent(topic="run.job", payload=event_payload)
         session.add(event)
-        record_audit(session, actor, "job.run", "job", job_id, {"reprocess_existing": reprocess})
+        record_audit(session, actor, "job.run", "job", job_id, {"reprocess_existing": reprocess, **({"proxy_session": proxy_session} if proxy_session else {})})
         session.commit()
         session.refresh(event)
-        return {"ok": True, "outbox_id": event.id, "status": "queued", "reprocess_existing": reprocess}
+        return {"ok": True, "outbox_id": event.id, "status": "queued", "reprocess_existing": reprocess, **({"proxy_session": proxy_session} if proxy_session else {})}

@@ -28,7 +28,7 @@ def validate_recipe(recipe: str) -> None:
         raise HTTPException(status_code=400, detail="Recipe must resolve to an object.")
 
 
-def validate_source_fields(name, base_url, engine, interval, egress_mode="tor") -> None:
+def validate_source_fields(name, base_url, engine, interval, egress_mode="tor", proxy_selector="") -> None:
     errors = []
     if egress_mode not in ("tor", "proxies", "direct"):
         errors.append("Egress mode must be tor, proxies or direct.")
@@ -40,6 +40,8 @@ def validate_source_fields(name, base_url, engine, interval, egress_mode="tor") 
         errors.append("Base URL must start with http:// or https://.")
     if engine not in ("http", "browser"):
         errors.append("Engine must be http or browser.")
+    if len(str(proxy_selector or "")) > 120:
+        errors.append("Proxy selector must be 120 characters or fewer.")
     try:
         interval = int(interval)
         if interval < 0 or interval > 10080:
