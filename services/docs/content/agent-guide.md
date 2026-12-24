@@ -77,7 +77,7 @@ fields, a previewed workflow and a job whose latest run is `success` (or
 | `create_source` | `name`, `base_url`, `recipe`, `engine="http"`, `egress_mode` (required: `tor`, `proxies` or `direct`), `interval_minutes=0`, `enabled=true` | created source; ask the operator for per-source access mode first if not stated in their request |
 | `update_source` | `source_id` + optional names/recipe/engine/schedule | revision created when recipe changes |
 | `delete_source` | `source_id` | destructive; explicit operator request only |
-| `refresh_sample` | `source_id` | runs source once, stores sample; returns count/items |
+| `refresh_sample` | `source_id` | runs source once, stores a sample up to 50 items; returns count/items; `extract.max_items` caps at 200 for HTML/browser and 500 for JSON/sitemap |
 | `validate_workflow` | `workflow` | `{ok, errors}` |
 | `preview_workflow` | `workflow`, `source_ids`, `inputs={}`, `sample_limit=100` | per-step counts/samples, final items metadata; evaluates full sample content and warns when `sample_limit` truncates sampled items |
 | `list_jobs` | none | jobs with sources/channels/latest run |
@@ -234,6 +234,11 @@ steps:
 - `set` writes core keys to core fields and all other keys to `item.fields`.
 - Preview evaluation uses full sample item content (not display-truncated text);
   a warning is returned when `sample_limit` omits sampled items.
+- `transforms: [number]` preserves decimals and normalises separators; workflow
+  `sort` sorts numeric values and numeric strings numerically (cast fields with
+  `number` or a `python` step when you need a numeric value).
+- Sample snapshots store up to 50 items for preview/UI; inspect the job run or
+  stored results for the full output.
 - Manual job runs and retries reprocess existing job items by default
   (`reprocess_existing=true`); scheduled/incremental runs evaluate only newly
   stored items.

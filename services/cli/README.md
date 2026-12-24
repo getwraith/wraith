@@ -20,10 +20,13 @@ Supported clients: `opencode`, `claude-code`, `claude-desktop`, `codex`,
 Setup options: `--token`/`WRAITH_PAT` (skip login; good for SSO-only users),
 `--rotate` (mint a new token even if the client config already has one),
 `--client`, `--mcp-url`, `--app-url`, `--config`, `--print`, `--yes`.
-Re-running setup for JSON/JSONC clients reuses the token already in the
-client config. Codex/Mistral configs reference `WRAITH_PAT` and the CLI prints
-the export line; pass `--token`/`WRAITH_PAT` to reuse an existing token with
-those TOML clients.
+The CLI defaults to `http://localhost:8080` (the all-in-one image); pass
+`--app-url http://localhost:3000 --mcp-url http://localhost:8765/mcp` for the
+composable stack. Re-running setup for JSON/JSONC clients checks the token
+already in the client config against the target MCP endpoint and reuses it only
+if accepted; otherwise a fresh token is minted. Codex/Mistral configs reference
+`WRAITH_PAT` and the CLI prints the export line; pass `--token`/`WRAITH_PAT` to
+reuse an existing token with those TOML clients.
 
 ```bash
 wraith uninstall --client auto --yes

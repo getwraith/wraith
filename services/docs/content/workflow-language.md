@@ -82,7 +82,7 @@ Filters (initial): `lower`, `upper`, `trim`, `replace`, `default`, `length`, `jo
 | `filter` | `when` | Keep item when expression is true. |
 | `set` | `fields` map | Render each value; keys in core fields are replaced, others go into `fields`. |
 | `dedupe` | `by` list | Keep first item per key tuple. |
-| `sort` | `by`, `order` | Stable sort by core field or `fields.*`. |
+| `sort` | `by`, `order` | Stable sort by core field or `fields.*`. Numeric values and numeric strings sort numerically; missing values and other strings sort lexicographically. |
 | `limit` | `max` | Keep first N. |
 | `condition` | `when`, `then`, `else` | Run nested steps; branches merge after. |
 | `ai` | `instruction`, `model`, `keep_unrelated` | Optional LLM enrichment; no key → warning, items pass through. |

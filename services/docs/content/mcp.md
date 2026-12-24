@@ -73,12 +73,17 @@ comments and formatting survive. Supported clients: `opencode`, `claude-code`,
 `claude-desktop`, `codex`, `cursor`, `vscode`, `windsurf`, `gemini`, `mistral`,
 plus `--client auto` detection.
 
-Re-running setup for JSON/JSONC clients reuses the token already in the
-client config; add `--rotate` to mint a new one. For Codex/Mistral TOML
-configs, pass `--token`/`WRAITH_PAT` to reuse an existing token. Use `--token <personal-token>` (or `WRAITH_PAT`) to skip
-sign-in, `--config <path>` to choose a file, `--print` to preview, or `--yes`
-for non-interactive setup. Codex and Mistral use `WRAITH_PAT` as an env
-reference and print the export line.
+The CLI defaults to `http://localhost:8080` and derives the MCP URL from the
+app URL, matching the all-in-one quick start. For the composable stack pass
+`--app-url http://localhost:3000 --mcp-url http://localhost:8765/mcp`.
+Re-running setup for JSON/JSONC clients checks the token already in the client
+config against the target MCP endpoint and reuses it only if accepted; a stale
+or foreign token is replaced with a freshly minted one. Add `--rotate` to force
+a new token. For Codex/Mistral TOML configs, pass `--token`/`WRAITH_PAT` to
+reuse an existing token. Use `--token <personal-token>` (or `WRAITH_PAT`) to
+skip sign-in, `--config <path>` to choose a file, `--print` to preview, or
+`--yes` for non-interactive setup. Codex and Mistral use `WRAITH_PAT` as an
+env reference and print the export line.
 
 `wraith doctor` / `wraith status --token` validates the app, MCP health and the
 personal token. `wraith uninstall --client <id|auto>` removes only the Wraith

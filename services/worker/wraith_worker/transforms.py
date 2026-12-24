@@ -129,9 +129,39 @@ def _date(value: str, context: Dict[str, Any]) -> str:
     return text
 
 
+_NUMBER_RE = re.compile(r"[-+]?\d[\d\s.,']*")
+
+
 def _numbers(value: str, context: Dict[str, Any]) -> str:
-    match = re.search(r"-?\d+(?:[.,]\d+)?", value.replace(".", "").replace(",", "."))
-    return match.group(0) if match else ""
+    """Extract a number while preserving decimal places and normalising grouping."""
+    text = "" if value is None else str(value)
+    match = _NUMBER_RE.search(text)
+    if not match:
+        return ""
+    raw = match.group(0).strip().rstrip(".,")
+    raw = raw.replace(" ", "").replace("'", "")
+    if not raw:
+        return ""
+    sign = ""
+    if raw[0] in "+-":
+        sign, raw = raw[0], raw[1:]
+    if not raw:
+        return ""
+    if "." in raw and "," in raw:
+        if raw.rfind(",") > raw.rfind("."):
+            raw = raw.replace(".", "").replace(",", ".")
+        else:
+            raw = raw.replace(",", "")
+    elif "," in raw:
+        parts = raw.split(",")
+        if len(parts) == 2 and len(parts[1]) != 3:
+            raw = raw.replace(",", ".")
+        else:
+            raw = raw.replace(",", "")
+    elif raw.count(".") > 1:
+        raw = raw.replace(".", "")
+    # A leading plus sign adds nothing; keep negatives.
+    return ("" if sign == "+" else sign) + raw
 
 
 for _name, _fn in (
