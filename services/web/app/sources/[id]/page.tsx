@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { Breadcrumbs } from "@/components/Breadcrumbs";
 import { CodeEditor } from "@/components/CodeEditor";
+import { ResourceActions } from "@/components/ResourceActions";
 import { api } from "@/lib/api";
 import { docsHref } from "@/lib/docs";
 import { formatDateTime, formatInterval } from "@/lib/format";
@@ -61,7 +62,8 @@ export default function SourceDetail() {
           </div>
           <div className="docs-links"><a href={docsHref("extracting-fields")} target="_blank" rel="noreferrer">Recipe &amp; fields</a><a href={docsHref("team-and-access")} target="_blank" rel="noreferrer">Egress &amp; proxies</a></div>
         </div>
-        <div className="row">
+        <div className="row" style={{ flexWrap: "wrap" }}>
+          <ResourceActions kind="sources" id={id} name={detail.source.name} redirectAfterDuplicate="/sources" redirectAfterTransfer="/sources" />
           <button className="btn" onClick={load}>Reload</button>
           <button className="btn" onClick={async () => { setError(""); setRouteCheck(null); try { const data = await api<any>(`/api/v1/sources/${id}/egress/check`, { method: "POST" }); setRouteCheck(data); } catch (e) { setError(String(e)); } }}>Check route</button>
           <button

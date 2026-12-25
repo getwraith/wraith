@@ -5,6 +5,7 @@ import { formatDateTime } from "@/lib/format";
 import { Check, Copy, KeyRound, Pencil, Plus, RotateCw, ShieldCheck, Trash2, X } from "lucide-react";
 import { useMinLoading } from "@/lib/useMinLoading";
 import { EmptyState, SkeletonTable } from "@/components/State";
+import { ResourceActions } from "@/components/ResourceActions";
 
 type Channel = {
   id: number;
@@ -319,6 +320,7 @@ export default function ChannelsPage() {
                       </div>
                     </div>
                     <div className="channel-actions">
+                      <ResourceActions kind="channels" id={channel.id} name={channel.name} onChanged={load} />
                       <button className="btn btn-small" disabled={busy} onClick={() => run(async () => {
                         const result = await api<any>(`/api/v1/channels/${channel.id}/test`, { method: "POST" });
                         if (!result.ok) throw new Error(result.error || `Test failed with HTTP ${result.http_status || "error"}.`);

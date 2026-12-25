@@ -21,6 +21,7 @@ secrets:
   internalToken: change-me-internal-token
   sessionSecret: change-me-session-secret
   setupToken: change-me-setup-token
+  scimToken: ""
 
 config:
   publicUrl: http://localhost:3000

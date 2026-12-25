@@ -250,12 +250,16 @@ def require_admin(actor: Dict[str, Any] = Depends(require_user)) -> Dict[str, An
     return actor
 
 
-def require_instance_admin(actor: Dict[str, Any] = Depends(require_user)) -> Dict[str, Any]:
+def ensure_instance_admin(actor: Dict[str, Any]) -> None:
     """Instance-wide operations stay with instance admins, not delegated workspace admins."""
     if actor.get("internal") and not actor.get("actor_authenticated"):
-        return actor
+        return
     if actor.get("instance_role") != "admin":
         raise HTTPException(status_code=403, detail="Requires an instance admin.")
+
+
+def require_instance_admin(actor: Dict[str, Any] = Depends(require_user)) -> Dict[str, Any]:
+    ensure_instance_admin(actor)
     return actor
 
 

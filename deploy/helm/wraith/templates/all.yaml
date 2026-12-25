@@ -10,6 +10,7 @@ stringData:
   WRAITH_INTERNAL_TOKEN: {{ .Values.secrets.internalToken | quote }}
   SESSION_SECRET: {{ .Values.secrets.sessionSecret | quote }}
   WRAITH_SETUP_TOKEN: {{ .Values.secrets.setupToken | quote }}
+  WRAITH_SCIM_TOKEN: {{ .Values.secrets.scimToken | quote }}
   OIDC_CLIENT_SECRET: {{ .Values.config.oidcClientSecret | quote }}
 ---
 apiVersion: v1
@@ -192,6 +193,8 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: SESSION_SECRET}}
             - name: WRAITH_SETUP_TOKEN
               valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: WRAITH_SETUP_TOKEN}}
+            - name: WRAITH_SCIM_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: WRAITH_SCIM_TOKEN}}
             - name: POSTGRES_PASSWORD
               valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: POSTGRES_PASSWORD}}
             - name: TOR_SOCKS

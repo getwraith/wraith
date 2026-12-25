@@ -143,8 +143,16 @@ def test_workspace_isolation_membership_role_matrix_and_path_prefix(app_and_clie
     )
     assert promoted.status_code == 200, promoted.text
     assert "users:manage" in promoted.json()["member"]["effective_permissions"]
-    # Delegated admin cannot use instance-level user management or proxies.
+    # Delegated admin cannot use instance-level user management or the global proxy pool.
     assert bc.get("/api/v1/users", headers={"X-Wraith-Workspace": "research"}).status_code == 403
+    assert bc.get("/api/v1/proxies", headers={"X-Wraith-Workspace": "research"}).status_code == 403
+    assert bc.post(
+        "/api/v1/proxies",
+        json={"name": "delegated-proxy", "protocol": "http", "host": "proxy.example.com", "port": 3128},
+        headers={"X-CSRF-Token": bcsrf, "X-Wraith-Workspace": "research"},
+    ).status_code == 403
+    # Instance admins still manage the global pool.
+    assert client.get("/api/v1/proxies").status_code == 200
     # But can add another member and manage roles in their workspace.
     dave = create_user(client, csrf, "dave", role="viewer")
     added_by_bob = bc.post(

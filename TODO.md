@@ -63,8 +63,10 @@ are implemented; optional follow-ups remain at the bottom.
   orphaned-resource view (`GET /api/v1/users/orphans`, Settings panel).
 - [x] OIDC lifecycle-driven deprovisioning via `OIDC_ACTIVE_CLAIM`: an inactive
   claim disables the user, removes memberships and hands resources/ownership
-  to workspace owners/admins; also available via the deprovision endpoint
-  instead of waiting for a future SCIM connector.
+  to workspace owners/admins; also available via the deprovision endpoint.
+- [x] Native SCIM 2.0 Users endpoint (`/scim/v2/Users`, `WRAITH_SCIM_TOKEN`)
+  supports list/filter, create, PATCH/PUT `active: false` and DELETE
+  offboarding with the same ownership-handover behaviour.
 - [x] Tests verify handover/deletion keeps historical runs/results intact when
   owned sources are referenced by jobs/channels
   (`services/api/tests/test_channels_enhancements.py`).
@@ -106,9 +108,15 @@ are implemented; optional follow-ups remain at the bottom.
   web UI/docs describe Wraith as collection-only; enrichment belongs in the
   user's downstream tools after delivery/export.
 
-## Optional future follow-ups
+## Per-resource actions — done
 
-- [ ] Per-resource transfer/duplicate actions from Source, Job and Delivery
-  detail pages.
-- [ ] Native SCIM provisioning/deprovisioning connector on top of the OIDC
-  lifecycle claim.
+- [x] Duplicate and workspace-transfer APIs for sources, jobs and channels
+  (`/duplicate`, `/transfer`), with target-workspace permission checks,
+  conflict handling, job-dependency cloning, audit events on both workspaces
+  and `ResourceActions` UI controls on Source, Job and Delivery pages.
+
+## Remaining operational note
+
+- [ ] Execute the Playwright specs in `services/web/e2e/` on a machine with a
+  browser and a running stack; specs are authored but were not run in the
+  browser-less build environment.

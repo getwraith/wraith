@@ -17,6 +17,8 @@ from wraith_api.routers.jobs import register_job_routes
 from wraith_api.routers.oauth import register_oauth_routes
 from wraith_api.routers.pages import register_page_routes
 from wraith_api.routers.proxies import register_proxy_routes
+from wraith_api.routers.resources import register_resource_action_routes
+from wraith_api.routers.scim import register_scim_routes
 from wraith_api.routers.setup import register_setup_routes
 from wraith_api.routers.users import register_user_routes
 from wraith_api.routers.sources import register_source_routes
@@ -63,6 +65,8 @@ def create_app(
     register_proxy_routes(app)
     register_oauth_routes(app)
     register_workspace_routes(app)
+    register_resource_action_routes(app)
+    register_scim_routes(app)
 
     @app.middleware("http")
     async def workspace_path_prefix(request, call_next):
