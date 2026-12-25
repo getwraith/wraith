@@ -35,7 +35,7 @@ export default function NewJob() {
           {error && <div className="error">{error}</div>}
           <div className="row"><button className="btn primary" disabled={busy}>{busy ? "Creating job…" : "Create job"}</button></div>
         </div>
-        <aside className="panel"><div className="panel-head"><h2>Workflow language</h2></div><p className="muted small">Steps use YAML with Jinja expressions. Use <code>{"{{ item.title }}"}</code> in conditions and field values. Preview runs against the latest source samples.</p><p className="muted small" style={{ marginTop: ".7rem" }}>Step types: filter, set, dedupe, sort, limit, condition, ai, python.</p></aside>
+        <aside className="panel"><div className="panel-head"><h2>Workflow language</h2></div><p className="muted small">Steps use YAML with Jinja expressions. Use <code>{"{{ item.title }}"}</code> in conditions and field values. Preview runs against the latest source samples.</p><p className="muted small" style={{ marginTop: ".7rem" }}>Step types: filter, set, dedupe, sort, limit, condition, python.</p></aside>
       </form>
     </>
   );

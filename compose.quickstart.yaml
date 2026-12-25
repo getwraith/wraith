@@ -3,7 +3,7 @@
 #   open http://localhost:8080 and complete /setup
 services:
   wraith:
-    image: ghcr.io/getwraith/wraith:${WRAITH_VERSION:-latest}
+    image: ghcr.io/getwraith/wraith:${WRAITH_VERSION:-0.5.0}
     restart: unless-stopped
     ports:
       - "${WRAITH_HTTP_PORT:-8080}:8080"

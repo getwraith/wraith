@@ -24,6 +24,15 @@ schedule and with signed delivery.
 Everything runs on your laptop or server, with your data and credentials under
 your control. Wraith is self-hosted, MIT licensed and free forever.
 
+Wraith only collects. It does not run AI enrichment or analysis inside
+workflows, and it only delivers to HTTP(S) channels (signed webhooks, Slack and
+Discord). Summaries, classification and other enrichment belong in your own tools
+after you receive or export the data.
+
+Teams can create multiple workspaces on one instance, each with isolated
+sources, jobs, runs, items, channels, delivery logs, invites, tokens and audit
+events, and per-workspace roles.
+
 ## Demo
 
 <p align="center">
@@ -59,6 +68,25 @@ Prefer Compose? Use the [quickstart Compose file](https://github.com/getwraith/w
 with `docker compose -f compose.quickstart.yaml up -d`. For another host port,
 set `WRAITH_PUBLIC_URL` to match. The image is published for `linux/amd64` and
 `linux/arm64`.
+
+## Releases, upgrades and backups
+
+App releases are pinned by tag (`app-vX.Y.Z`). Production Compose deployments
+should set `WRAITH_VERSION` (see `.env.release.example` and
+[compose.release.yaml](compose.release.yaml)); a Helm chart lives in
+[`deploy/helm/wraith`](deploy/helm/wraith). See [UPGRADE.md](UPGRADE.md) for the
+upgrade and rollback procedure.
+
+Workspace-scoped logical backups use the helper scripts:
+
+```bash
+python3 scripts/backup_workspace.py --workspace default --output backups/default.json
+python3 scripts/restore_workspace.py backups/default.json --database-url "$WRAITH_DATABASE_URL"
+```
+
+Backups include encrypted channel destinations, header values and signing
+secrets, so restore with the same `SESSION_SECRET` and treat backup files as
+secrets.
 
 ## Documentation
 

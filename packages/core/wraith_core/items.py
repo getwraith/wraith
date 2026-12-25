@@ -75,7 +75,6 @@ class Item:
         }
 
     def to_delivery(self) -> Dict[str, Any]:
-        analysis = self.metadata.get("analysis") or {}
         return {
             "url": self.url,
             "title": self.title or self.url,
@@ -83,10 +82,6 @@ class Item:
             "content": (self.content or "")[:700],
             "source": self.source,
             "fields": dict(self.fields),
-            "summary": analysis.get("summary") or "",
-            "category": analysis.get("category") or "",
-            "tags": analysis.get("tags") or [],
-            "relevant": analysis.get("relevant"),
         }
 
     def get(self, path: str, default: Any = None) -> Any:

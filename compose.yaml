@@ -90,6 +90,7 @@ services:
       OIDC_ALLOWED_EMAIL_DOMAINS: ${OIDC_ALLOWED_EMAIL_DOMAINS:-}
       OIDC_AUTO_PROVISION: ${OIDC_AUTO_PROVISION:-1}
       OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
+      OIDC_ACTIVE_CLAIM: ${OIDC_ACTIVE_CLAIM:-}
     volumes:
       - wraith-data:/app/data
     healthcheck:

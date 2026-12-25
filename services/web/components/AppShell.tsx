@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
-import { loadSession, logout, type Session } from "@/lib/api";
+import { loadSession, logout, setActiveWorkspace, type Session } from "@/lib/api";
 import { LogoLoader } from "@/components/State";
 import { docsHref } from "@/lib/docs";
 
@@ -71,6 +71,26 @@ export function AppShell({ children }: { children: ReactNode }) {
           })}
         </nav>
         <div className="mast-side">
+          {Array.isArray(session.workspaces) && session.workspaces.length > 0 && (
+            <label className="workspace-switcher-wrap">
+              <span className="sr-only">Active workspace</span>
+              <select
+                className="workspace-switcher"
+                aria-label="Active workspace"
+                value={String(session.workspace_id || "")}
+                onChange={(event) => {
+                  setActiveWorkspace(event.target.value);
+                  window.location.assign("/");
+                }}
+              >
+                {session.workspaces.filter((item) => !item.archived).map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}{item.role ? ` · ${item.role}` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <span className="user-chip" title={`Signed in as ${session.user}`}>
             <span className="user-avatar" aria-hidden="true">{(session.user || "?").trim().charAt(0).toUpperCase()}</span>
             <span className="user-name">{session.user}</span>

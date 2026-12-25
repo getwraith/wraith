@@ -26,6 +26,7 @@ from wraith_core.models import (
 )
 from wraith_core.workflow import WorkflowError, preview_workflow
 from wraith_api.deps import get_session, record_audit, require_permission
+from wraith_core.workspaces import scoped_get
 from wraith_api.presenters import iso, job_out, next_revision, run_out
 from wraith_api.schemas import JobIn, JobPatch
 from wraith_api.validation import sample_items, workflow_or_400
@@ -35,8 +36,8 @@ from wraith_api.validation import sample_items, workflow_or_400
 
 def register_job_routes(app: FastAPI) -> None:
     @app.get("/api/v1/jobs")
-    def list_jobs(session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
-        jobs = session.scalars(select(Job).order_by(Job.name)).all()
+    def list_jobs(session: Session = Depends(get_session), actor=Depends(require_permission("workspace:read"))):
+        jobs = session.scalars(select(Job).where(Job.workspace_id == actor["workspace_id"]).order_by(Job.name)).all()
         return {"jobs": [job_out(job, session) for job in jobs]}
 
     @app.post("/api/v1/jobs", status_code=201)
@@ -52,15 +53,16 @@ def register_job_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=400, detail="proxy_session must be rotate or sticky.")
         if not payload.name.strip() or len(payload.name) > 100:
             raise HTTPException(status_code=400, detail="Name is required and must be 100 characters or fewer.")
-        if session.scalar(select(Job).where(Job.name == payload.name.strip())):
+        if session.scalar(select(Job).where(Job.name == payload.name.strip(), Job.workspace_id == actor["workspace_id"])):
             raise HTTPException(status_code=409, detail="A job with that name already exists.")
-        sources = session.scalars(select(Source).where(Source.id.in_(payload.source_ids))).all()
+        sources = session.scalars(select(Source).where(Source.id.in_(payload.source_ids), Source.workspace_id == actor["workspace_id"])).all()
         if len(sources) != len(set(payload.source_ids)):
             raise HTTPException(status_code=400, detail="One or more sources do not exist.")
-        channels = session.scalars(select(Channel).where(Channel.id.in_(payload.channel_ids))).all()
+        channels = session.scalars(select(Channel).where(Channel.id.in_(payload.channel_ids), Channel.workspace_id == actor["workspace_id"])).all()
         if len(channels) != len(set(payload.channel_ids)):
             raise HTTPException(status_code=400, detail="One or more channels do not exist.")
         job = Job(
+            workspace_id=actor["workspace_id"],
             name=payload.name.strip(),
             owner_id=actor.get("uid") if isinstance(actor.get("uid"), int) else None,
             description=payload.description[:300],
@@ -77,28 +79,29 @@ def register_job_routes(app: FastAPI) -> None:
         session.flush()
         session.add(
             JobRevision(
+                workspace_id=actor["workspace_id"],
                 job_id=job.id, revision=1, workflow_yaml=payload.workflow,
                 note=payload.note or "Created", author=actor["user"],
             )
         )
         for source_id in sorted(set(payload.source_ids)):
-            session.add(JobSource(job_id=job.id, source_id=source_id))
+            session.add(JobSource(workspace_id=actor["workspace_id"], job_id=job.id, source_id=source_id))
         for channel_id in sorted(set(payload.channel_ids)):
-            session.add(JobChannel(job_id=job.id, channel_id=channel_id))
+            session.add(JobChannel(workspace_id=actor["workspace_id"], job_id=job.id, channel_id=channel_id))
         record_audit(session, actor, "job.create", "job", job.id, {"name": job.name, "proxy_session": job.proxy_session})
         session.commit()
         session.refresh(job)
         return {"job": job_out(job, session)}
 
     @app.get("/api/v1/jobs/{job_id}")
-    def get_job(job_id: int, session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
-        job = session.get(Job, job_id)
+    def get_job(job_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("workspace:read"))):
+        job = scoped_get(session, Job, job_id, actor["workspace_id"])
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
         revisions = session.scalars(
-            select(JobRevision).where(JobRevision.job_id == job_id).order_by(JobRevision.revision.desc())
+            select(JobRevision).where(JobRevision.job_id == job_id, JobRevision.workspace_id == actor["workspace_id"]).order_by(JobRevision.revision.desc())
         ).all()
-        runs = session.scalars(select(Run).where(Run.job_id == job_id).order_by(Run.id.desc()).limit(10)).all()
+        runs = session.scalars(select(Run).where(Run.job_id == job_id, Run.workspace_id == actor["workspace_id"]).order_by(Run.id.desc()).limit(10)).all()
         data = job_out(job, session)
         data["revisions"] = [
             {"revision": rev.revision, "created_at": iso(rev.created_at), "note": rev.note, "author": rev.author}
@@ -116,14 +119,14 @@ def register_job_routes(app: FastAPI) -> None:
         session: Session = Depends(get_session),
         actor=Depends(require_permission("jobs:write", csrf=True)),
     ):
-        job = session.get(Job, job_id)
+        job = scoped_get(session, Job, job_id, actor["workspace_id"])
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
         workflow_changed = payload.workflow is not None and payload.workflow != job.workflow_yaml
         if payload.workflow is not None:
             workflow_or_400(payload.workflow)
         name = payload.name if payload.name is not None else job.name
-        clash = session.scalar(select(Job).where(Job.name == name.strip(), Job.id != job_id))
+        clash = session.scalar(select(Job).where(Job.name == name.strip(), Job.workspace_id == actor["workspace_id"], Job.id != job_id))
         if clash:
             raise HTTPException(status_code=409, detail="A job with that name already exists.")
         job.name = name.strip()
@@ -143,24 +146,25 @@ def register_job_routes(app: FastAPI) -> None:
                 revision = next_revision(session, JobRevision, JobRevision.job_id, job_id)
                 session.add(
                     JobRevision(
+                        workspace_id=actor["workspace_id"],
                         job_id=job_id, revision=revision, workflow_yaml=payload.workflow,
                         note=payload.note or "Workflow updated", author=actor["user"],
                     )
                 )
         if payload.source_ids is not None:
-            sources = session.scalars(select(Source).where(Source.id.in_(payload.source_ids))).all()
+            sources = session.scalars(select(Source).where(Source.id.in_(payload.source_ids), Source.workspace_id == actor["workspace_id"])).all()
             if len(sources) != len(set(payload.source_ids)):
                 raise HTTPException(status_code=400, detail="One or more sources do not exist.")
             session.execute(JobSource.__table__.delete().where(JobSource.job_id == job_id))
             for source_id in sorted(set(payload.source_ids)):
-                session.add(JobSource(job_id=job_id, source_id=source_id))
+                session.add(JobSource(workspace_id=actor["workspace_id"], job_id=job_id, source_id=source_id))
         if payload.channel_ids is not None:
-            channels = session.scalars(select(Channel).where(Channel.id.in_(payload.channel_ids))).all()
+            channels = session.scalars(select(Channel).where(Channel.id.in_(payload.channel_ids), Channel.workspace_id == actor["workspace_id"])).all()
             if len(channels) != len(set(payload.channel_ids)):
                 raise HTTPException(status_code=400, detail="One or more channels do not exist.")
             session.execute(JobChannel.__table__.delete().where(JobChannel.job_id == job_id))
             for channel_id in sorted(set(payload.channel_ids)):
-                session.add(JobChannel(job_id=job_id, channel_id=channel_id))
+                session.add(JobChannel(workspace_id=actor["workspace_id"], job_id=job_id, channel_id=channel_id))
         job.next_run_at = (
             utcnow() + datetime.timedelta(minutes=job.interval_minutes)
             if job.enabled and job.interval_minutes > 0
@@ -173,7 +177,7 @@ def register_job_routes(app: FastAPI) -> None:
 
     @app.delete("/api/v1/jobs/{job_id}")
     def delete_job(job_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("jobs:write", csrf=True))):
-        job = session.get(Job, job_id)
+        job = scoped_get(session, Job, job_id, actor["workspace_id"])
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
         record_audit(session, actor, "job.delete", "job", job.id, {"name": job.name})
@@ -186,18 +190,18 @@ def register_job_routes(app: FastAPI) -> None:
         job_id: int,
         payload: Dict[str, Any],
         session: Session = Depends(get_session),
-        _=Depends(require_permission("workspace:read")),
+        actor=Depends(require_permission("workspace:read")),
     ):
-        job = session.get(Job, job_id)
+        job = scoped_get(session, Job, job_id, actor["workspace_id"])
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
         workflow_source = payload.get("workflow") or job.workflow_yaml
         workflow = workflow_or_400(workflow_source)
-        source_ids = [row.source_id for row in session.scalars(select(JobSource).where(JobSource.job_id == job_id))]
+        source_ids = [row.source_id for row in session.scalars(select(JobSource).where(JobSource.job_id == job_id, JobSource.workspace_id == actor["workspace_id"]))]
         items: List[Item] = []
         sample_limit = max(1, min(int(payload.get("sample_limit", 100)), 500))
         for source_id in source_ids:
-            items.extend(sample_items(session, source_id, sample_limit))
+            items.extend(sample_items(session, source_id, sample_limit, actor["workspace_id"]))
         if not items:
             raise HTTPException(status_code=400, detail="No sample data for this job's sources.")
         try:
@@ -208,7 +212,7 @@ def register_job_routes(app: FastAPI) -> None:
         limit_warnings: List[str] = []
         for source_id in source_ids:
             snapshot = session.scalars(
-                select(SampleSnapshot).where(SampleSnapshot.source_id == source_id).order_by(SampleSnapshot.id.desc()).limit(1)
+                select(SampleSnapshot).where(SampleSnapshot.source_id == source_id, SampleSnapshot.workspace_id == actor["workspace_id"]).order_by(SampleSnapshot.id.desc()).limit(1)
             ).first()
             available = len(snapshot.items or []) if snapshot else 0
             previewed = min(available, sample_limit)
@@ -234,9 +238,9 @@ def register_job_routes(app: FastAPI) -> None:
         source_id: Optional[int] = None,
         limit: int = 1000,
         session: Session = Depends(get_session),
-        _=Depends(require_permission("workspace:read")),
+        actor=Depends(require_permission("workspace:read")),
     ):
-        job = session.get(Job, job_id)
+        job = scoped_get(session, Job, job_id, actor["workspace_id"])
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
         limit = max(1, min(limit, 2000))
@@ -244,13 +248,13 @@ def register_job_routes(app: FastAPI) -> None:
             select(ItemModel, Source)
             .join(Source, ItemModel.source_id == Source.id, isouter=True)
             .join(Run, ItemModel.run_id == Run.id)
-            .where(Run.job_id == job_id)
+            .where(Run.job_id == job_id, Run.workspace_id == actor["workspace_id"], ItemModel.workspace_id == actor["workspace_id"])
         )
         count_query = (
             select(func.count())
             .select_from(ItemModel)
             .join(Run, ItemModel.run_id == Run.id)
-            .where(Run.job_id == job_id)
+            .where(Run.job_id == job_id, Run.workspace_id == actor["workspace_id"])
         )
         if q and q.strip():
             needle = f"%{q.strip()[:120]}%"
@@ -269,6 +273,7 @@ def register_job_routes(app: FastAPI) -> None:
         items = [
             {
                 "id": item.id,
+                "workspace_id": item.workspace_id,
                 "source_id": item.source_id,
                 "source_name": source.name if source else f"Source {item.source_id}",
                 "run_id": item.run_id,
@@ -294,7 +299,7 @@ def register_job_routes(app: FastAPI) -> None:
             .select_from(ItemModel)
             .join(Source, ItemModel.source_id == Source.id, isouter=True)
             .join(Run, ItemModel.run_id == Run.id)
-            .where(Run.job_id == job_id)
+            .where(Run.job_id == job_id, Run.workspace_id == actor["workspace_id"], ItemModel.workspace_id == actor["workspace_id"])
             .group_by(Source.id, Source.name)
         ).all()
         sources = [
@@ -315,16 +320,16 @@ def register_job_routes(app: FastAPI) -> None:
         job_id: int,
         days: int = 84,
         session: Session = Depends(get_session),
-        _=Depends(require_permission("workspace:read")),
+        actor=Depends(require_permission("workspace:read")),
     ):
-        job = session.get(Job, job_id)
+        job = scoped_get(session, Job, job_id, actor["workspace_id"])
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
         days = max(7, min(int(days), 365))
         now = datetime.datetime.now(datetime.timezone.utc)
         since = (now - datetime.timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
         all_runs = session.scalars(
-            select(Run).where(Run.job_id == job_id).order_by(Run.started_at)
+            select(Run).where(Run.job_id == job_id, Run.workspace_id == actor["workspace_id"]).order_by(Run.started_at)
         ).all()
         window_runs = []
         for run in all_runs:
@@ -340,7 +345,7 @@ def register_job_routes(app: FastAPI) -> None:
         new_urls_by_run: Dict[int, set] = {}
         if run_ids:
             for run_id, url in session.execute(
-                select(ItemModel.run_id, ItemModel.url).where(ItemModel.run_id.in_(run_ids))
+                select(ItemModel.run_id, ItemModel.url).where(ItemModel.run_id.in_(run_ids), ItemModel.workspace_id == actor["workspace_id"])
             ).all():
                 new_urls_by_run.setdefault(run_id, set()).add(url)
         buckets: Dict[str, Dict[str, int]] = {}
@@ -393,7 +398,7 @@ def register_job_routes(app: FastAPI) -> None:
         session: Session = Depends(get_session),
         actor=Depends(require_permission("jobs:write", csrf=True)),
     ):
-        job = session.get(Job, job_id)
+        job = scoped_get(session, Job, job_id, actor["workspace_id"])
         if job is None:
             raise HTTPException(status_code=404, detail="Job not found.")
         reprocess = True
@@ -422,7 +427,7 @@ def register_job_routes(app: FastAPI) -> None:
         }
         if proxy_session:
             event_payload["proxy_session"] = proxy_session
-        event = OutboxEvent(topic="run.job", payload=event_payload)
+        event = OutboxEvent(workspace_id=actor["workspace_id"], topic="run.job", payload=event_payload)
         session.add(event)
         record_audit(session, actor, "job.run", "job", job_id, {"reprocess_existing": reprocess, **({"proxy_session": proxy_session} if proxy_session else {})})
         session.commit()

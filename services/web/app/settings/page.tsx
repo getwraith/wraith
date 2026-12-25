@@ -32,9 +32,11 @@ export default function SettingsPage() {
   const [proxySummary, setProxySummary] = useState<any>(null);
   const [tokens, setTokens] = useState<any[]>([]);
   const [audit, setAudit] = useState<any[]>([]);
+  const [orphans, setOrphans] = useState<any>(null);
   const [newToken, setNewToken] = useState("");
   const [tokenLabel, setTokenLabel] = useState("Agent token");
   const [tokenRole, setTokenRole] = useState("");
+  const [tokenWorkspace, setTokenWorkspace] = useState("");
   const [userForm, setUserForm] = useState({ username: "", display_name: "", password: "", role: "viewer" });
   const [proxyForm, setProxyForm] = useState({ name: "", protocol: "http", host: "", port: "", username: "", password: "", provider: "", tags: "", country: "", asn: "" });
   const [error, setError] = useState("");
@@ -51,14 +53,15 @@ export default function SettingsPage() {
     setSession(s); setMcp(m); setProviders(p);
     const t = await api<any>("/api/v1/tokens").catch(() => ({ tokens: [] }));
     setTokens(t.tokens || []);
-    if (s?.role === "admin") {
-      const [u, px, a, inv] = await Promise.all([
+    if (s?.instance_role === "admin") {
+      const [u, px, a, inv, orph] = await Promise.all([
         api<any>("/api/v1/users").catch(() => ({ users: [] })),
         api<any>("/api/v1/proxies").catch(() => ({ proxies: [], summary: null })),
         api<any>("/api/v1/audit?limit=30").catch(() => ({ events: [] })),
         api<any>("/api/v1/invites").catch(() => ({ invites: [] })),
+        api<any>("/api/v1/users/orphans").catch(() => null),
       ]);
-      setUsers(u.users || []);
+      setUsers(u.users || []); setOrphans(orph);
       setInvites(inv.invites || []);
       setPermissionDrafts(Object.fromEntries((u.users || []).map((user: any) => [user.id, user.effective_permissions || []])));
       setProxies(px.proxies || []); setProxySummary(px.summary || null); setAudit(a.events || []);
@@ -70,7 +73,7 @@ export default function SettingsPage() {
   }, []);
   const showLoading = useMinLoading(loading, 500);
   const ready = Boolean(mcp?.reachable && mcp?.configured);
-  const isAdmin = session?.role === "admin";
+  const isAdmin = session?.instance_role === "admin";
   const canOperate = session?.role === "admin" || session?.role === "operator";
 
   const run = async (action: () => Promise<void>, done = "") => {
@@ -90,6 +93,7 @@ export default function SettingsPage() {
             <a href={docsHref()} target="_blank" rel="noreferrer">Quick start</a>
             <a href={docsHref("mcp")} target="_blank" rel="noreferrer">Connect an agent</a>
             <a href={docsHref("team-and-access")} target="_blank" rel="noreferrer">Team, SSO &amp; egress</a>
+            <Link href="/settings/workspaces">Workspaces &amp; members</Link>
           </div>
         </div>
       </header>
@@ -103,8 +107,8 @@ export default function SettingsPage() {
             <section className="panel">
               <div className="panel-head"><h2>Account</h2></div>
               <p className="small">Signed in as <strong>{session?.display_name || session?.user}</strong> <span className="muted">({session?.user})</span></p>
-              <p className="small muted">Workspace: <strong>{session?.workspace_name || "Wraith"}</strong></p>
-              <p className="muted small">Role: <span className="role-tag">{session?.role}</span> · shared team workspace, no per-user quotas or data isolation.</p>
+              <p className="small muted">Active workspace: <strong>{session?.workspace_name || "Wraith"}</strong> <span className="mono">({session?.workspace_slug || "default"})</span></p>
+              <p className="muted small">Role in this workspace: <span className="role-tag">{session?.role}</span>{isAdmin ? " · instance admin" : ""}. Sources, jobs, runs, items, channels, delivery logs, tokens, invites and audit events are isolated per workspace. <Link href="/settings/workspaces">Manage workspaces</Link>.</p>
               {Array.isArray(session?.permissions) && (
                 <div className="permission-tags">
                   {session.permissions.map((permission: string) => <span className="badge" key={permission}>{permission}</span>)}
@@ -123,7 +127,7 @@ export default function SettingsPage() {
 
           <section className="panel">
             <div className="panel-head"><h2>Your MCP access tokens</h2><span className="panel-note">{tokens.filter((t) => !t.revoked_at).length} active</span></div>
-            <p className="muted small">Every MCP client authenticates with a personal account token; there is no shared server token. Tokens inherit the owner&apos;s RBAC role (viewer tokens are read-only), can optionally be narrowed, and can be revoked here. The value is shown once.</p>
+            <p className="muted small">Every MCP client authenticates with a personal account token; there is no shared server token. Tokens inherit the owner&apos;s RBAC role (viewer tokens are read-only), are scoped to one workspace unless you allow all your workspaces, can optionally be narrowed, and can be revoked here. The value is shown once.</p>
             <div className="inline-form">
               <label>Label<input value={tokenLabel} onChange={(e) => setTokenLabel(e.target.value)} placeholder="Laptop / agent" /></label>
               <label>Role<select value={tokenRole} onChange={(e) => setTokenRole(e.target.value)}>
@@ -132,8 +136,12 @@ export default function SettingsPage() {
                 {canOperate && <option value="operator">operator</option>}
                 {isAdmin && <option value="admin">admin</option>}
               </select></label>
+              <label>Workspace<select value={tokenWorkspace} onChange={(e) => setTokenWorkspace(e.target.value)}>
+                <option value="">This workspace ({session?.workspace_name || "active"})</option>
+                <option value="all">All my workspaces</option>
+              </select></label>
               <button className="btn primary" disabled={busy} onClick={() => run(async () => {
-                const data = await api<any>("/api/v1/tokens", { method: "POST", body: JSON.stringify({ label: tokenLabel, role_override: tokenRole || null }) });
+                const data = await api<any>("/api/v1/tokens", { method: "POST", body: JSON.stringify({ label: tokenLabel, role_override: tokenRole || null, all_workspaces: tokenWorkspace === "all" }) });
                 setNewToken(data.token);
               }, "MCP token created.")}>Create token</button>
             </div>
@@ -184,10 +192,16 @@ export default function SettingsPage() {
                         }, "User permissions reset to role defaults.")}
                         onRole={(role) => run(async () => { await api(`/api/v1/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ role }) }); }, "User role updated.")}
                         onToggleEnabled={() => run(async () => { await api(`/api/v1/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !user.enabled }) }); }, user.enabled ? "User disabled." : "User enabled.")}
-                        onHandover={() => run(async () => {
-                          const result = await api<any>(`/api/v1/users/${user.id}/handover`, { method: "POST", body: JSON.stringify({}) });
+                        users={users}
+                        onHandover={(targetId) => run(async () => {
+                          const result = await api<any>(`/api/v1/users/${user.id}/handover`, { method: "POST", body: JSON.stringify({ to_user_id: targetId }) });
                           const t = result.transferred || {};
-                          setNotice(`Transferred ${t.sources || 0} source(s), ${t.jobs || 0} job(s), ${t.channels || 0} channel(s) to you.`);
+                          setNotice(`Transferred ${t.sources || 0} source(s), ${t.jobs || 0} job(s), ${t.channels || 0} channel(s) to ${result.to_user}.`);
+                        })}
+                        onDeprovision={() => run(async () => {
+                          if (!confirm(`Deprovision ${user.username}? They will be disabled, removed from workspaces and their resources handed to each workspace owner.`)) return;
+                          const result = await api<any>(`/api/v1/users/${user.id}/deprovision`, { method: "POST", body: JSON.stringify({ reason: "admin_offboarding" }) });
+                          setNotice(`User deprovisioned. Handed over resources in ${Object.keys(result.transferred || {}).length} workspace(s).`);
                         })}
                         onDelete={() => {
                           const owned = user.owned || {};
@@ -297,6 +311,28 @@ export default function SettingsPage() {
               </section>
 
               <section className="panel">
+                <div className="panel-head"><h2>Offboarding &amp; orphaned resources</h2><span className="panel-note">{orphans?.total || 0} orphaned</span></div>
+                <p className="muted small">Disabled users keep owned resources until they are handed over. Use the transfer picker on a user row to choose any active target, or deprovision the account to disable it and hand resources to each workspace owner. Historical runs and results are kept intact across handover.</p>
+                {orphans && orphans.total > 0 ? (
+                  <>
+                    <p className="small">Sources: {orphans.counts?.sources || 0} · Jobs: {orphans.counts?.jobs || 0} · Channels: {orphans.counts?.channels || 0}</p>
+                    <table className="table">
+                      <thead><tr><th>Type</th><th>Resource</th><th>Owner</th></tr></thead>
+                      <tbody>
+                        {(["sources", "jobs", "channels"] as const).flatMap((kind) => (orphans.orphaned?.[kind] || []).map((row: any) => (
+                          <tr key={`${kind}-${row.id}`}>
+                            <td className="small">{kind.slice(0, -1)}</td>
+                            <td>{row.name} <span className="small muted">workspace #{row.workspace_id}</span></td>
+                            <td className="small muted">{row.owner_exists ? `user #${row.owner_id} (disabled)` : "missing owner"}</td>
+                          </tr>
+                        )))}
+                      </tbody>
+                    </table>
+                  </>
+                ) : <p className="muted small">No resources are owned by disabled users.</p>}
+              </section>
+
+              <section className="panel">
                 <div className="panel-head"><h2>Audit log</h2><span className="panel-note">latest {audit.length}</span></div>
                 <table className="table">
                   <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th></tr></thead>
@@ -331,7 +367,9 @@ function UserRows({
   onRole,
   onToggleEnabled,
   onHandover,
+  onDeprovision,
   onDelete,
+  users,
 }: {
   user: any;
   busy: boolean;
@@ -342,12 +380,16 @@ function UserRows({
   onReset: () => void;
   onRole: (role: string) => void;
   onToggleEnabled: () => void;
-  onHandover: () => void;
+  onHandover: (targetId: number | null) => void;
+  onDeprovision: () => void;
   onDelete: () => void;
+  users: any[];
 }) {
+  const [handoverTarget, setHandoverTarget] = useState("");
   const custom = Array.isArray(user.permissions);
   const owned = user.owned || {};
   const ownedTotal = (owned.sources || 0) + (owned.jobs || 0) + (owned.channels || 0);
+  const targets = users.filter((candidate) => candidate.id !== user.id && candidate.enabled);
   return (
     <>
       <tr>
@@ -369,7 +411,16 @@ function UserRows({
           {!isSelf && (
             <div className="row" style={{ flexWrap: "wrap", gap: ".35rem" }}>
               <button className="btn btn-small" disabled={busy} onClick={onToggleEnabled}>{user.enabled ? "Disable" : "Enable"}</button>
-              {user.enabled && ownedTotal > 0 && <button className="btn btn-small" disabled={busy} onClick={onHandover} title="Transfer this user's sources, jobs and channels to you">Transfer to me</button>}
+              {ownedTotal > 0 && (
+                <>
+                  <select aria-label={`Transfer target for ${user.username}`} value={handoverTarget} disabled={busy} onChange={(event) => setHandoverTarget(event.target.value)}>
+                    <option value="">To me</option>
+                    {targets.map((target) => <option key={target.id} value={String(target.id)}>{target.username}</option>)}
+                  </select>
+                  <button className="btn btn-small" disabled={busy} onClick={() => onHandover(handoverTarget ? Number(handoverTarget) : null)} title="Transfer this user's sources, jobs and channels">Transfer</button>
+                </>
+              )}
+              {!isSelf && user.enabled && <button className="btn btn-small" disabled={busy} onClick={onDeprovision} title="Disable, remove workspace memberships and hand resources to workspace owners">Deprovision</button>}
               <button className="btn btn-small danger" disabled={busy} onClick={onDelete}>Delete</button>
             </div>
           )}

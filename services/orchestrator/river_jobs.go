@@ -39,6 +39,14 @@ type ScanArgs struct{}
 
 func (ScanArgs) Kind() string { return "scan.due" }
 
+type BatchReleaseArgs struct{}
+
+func (BatchReleaseArgs) Kind() string { return "delivery.batches.release" }
+
+type SecretReminderArgs struct{}
+
+func (SecretReminderArgs) Kind() string { return "channels.secret.reminders" }
+
 type APIClient struct {
 	BaseURL string
 	Token   string
@@ -109,10 +117,37 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryArgs])
 	if err != nil {
 		return err
 	}
+	// Digest windows and per-channel rate limits defer the attempt without
+	// recording a failed delivery: snooze the River job until the retry time.
+	if raw, exists := data["retry_after_seconds"]; exists {
+		if seconds := number(raw); seconds > 0 {
+			return river.JobSnooze(time.Duration(seconds) * time.Second)
+		}
+	}
 	if ok, exists := data["ok"].(bool); exists && !ok {
 		return fmt.Errorf("delivery failed: %v", data["error"])
 	}
 	return nil
+}
+
+type BatchReleaseWorker struct {
+	river.WorkerDefaults[BatchReleaseArgs]
+	API *APIClient
+}
+
+func (w *BatchReleaseWorker) Work(ctx context.Context, _ *river.Job[BatchReleaseArgs]) error {
+	_, _, err := w.API.post(ctx, "/internal/deliveries/batches/release", map[string]any{})
+	return err
+}
+
+type SecretReminderWorker struct {
+	river.WorkerDefaults[SecretReminderArgs]
+	API *APIClient
+}
+
+func (w *SecretReminderWorker) Work(ctx context.Context, _ *river.Job[SecretReminderArgs]) error {
+	_, _, err := w.API.post(ctx, "/internal/channels/secret-reminders", map[string]any{})
+	return err
 }
 
 type RelayWorker struct {

@@ -11,11 +11,10 @@ import re
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
-from wraith_core.errors import public_error
 from wraith_core.items import CORE_FIELDS, Item
 from wraith_core.sandbox import (
     SandboxError,
@@ -30,7 +29,7 @@ from wraith_core.sandbox import (
 MAX_WORKFLOW_CHARS = 200000
 MAX_STEPS = 200
 MAX_ITEMS = 500
-STEP_TYPES = {"filter", "set", "dedupe", "sort", "limit", "condition", "ai", "python"}
+STEP_TYPES = {"filter", "set", "dedupe", "sort", "limit", "condition", "python"}
 
 
 class WorkflowError(ValueError):
@@ -153,10 +152,6 @@ def _validate_steps(
                     errors.append(str(exc))
             elif not isinstance(maximum, int):
                 errors.append(f"{here}.max: must be an integer or Jinja expression.")
-        elif step_type == "ai":
-            instruction = entry.get("instruction")
-            if instruction is not None and not isinstance(instruction, str):
-                errors.append(f"{here}.instruction: must be a string.")
         elif step_type == "python":
             code = entry.get("code")
             try:
@@ -260,15 +255,11 @@ def _merge_indexed(then_items: List[Tuple[int, Item]], else_items: List[Tuple[in
     return merged
 
 
-AI_DEFAULT_INSTRUCTION = "Summarise each item and score its relevance."
-
-
 def _run_steps(
     steps: List[Step],
     indexed_items: List[Tuple[int, Item]],
     inputs: Dict[str, Any],
     *,
-    analyzer: Optional[Callable[[Item, Dict[str, Any]], Dict[str, Any]]] = None,
     warnings: Optional[List[str]] = None,
     stats: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Tuple[int, Item]]:
@@ -343,11 +334,11 @@ def _run_steps(
                 else_stats: List[Dict[str, Any]] = []
                 yes_out = _run_steps(
                     step.then, yes, inputs,
-                    analyzer=analyzer, warnings=warnings, stats=then_stats,
+                    warnings=warnings, stats=then_stats,
                 )
                 no_out = _run_steps(
                     step.else_, no, inputs,
-                    analyzer=analyzer, warnings=warnings, stats=else_stats,
+                    warnings=warnings, stats=else_stats,
                 )
                 current = _merge_indexed(yes_out, no_out)
                 record.update(
@@ -359,44 +350,6 @@ def _run_steps(
                         "else": else_stats,
                     }
                 )
-            elif step.type == "ai":
-                options = {
-                    "instruction": step.option("instruction") or AI_DEFAULT_INSTRUCTION,
-                    "model": step.option("model"),
-                    "keep_unrelated": bool(step.option("keep_unrelated", True)),
-                }
-                if analyzer is None:
-                    if "AI step skipped" not in warnings:
-                        warnings.append("AI step skipped: no model provider configured.")
-                    record.update({"out": len(current), "skipped_ai": True})
-                else:
-                    kept = []
-                    failed = 0
-                    irrelevant = 0
-                    for index, item in current:
-                        try:
-                            analysis = analyzer(item, options) or {}
-                        except Exception as exc:
-                            failed += 1
-                            warnings.append(
-                                f"AI step {step.id}: {public_error(exc, default='the analysis step failed.')}"
-                            )
-                            kept.append((index, item))
-                            continue
-                        item.metadata["analysis"] = analysis
-                        if not options["keep_unrelated"] and not analysis.get("relevant", True):
-                            irrelevant += 1
-                            continue
-                        kept.append((index, item))
-                    current = kept
-                    record.update(
-                        {
-                            "out": len(current),
-                            "failed": failed,
-                            "irrelevant": irrelevant,
-                            "model": options.get("model"),
-                        }
-                    )
             elif step.type == "python":
                 code = step.option("code") or ""
                 kept = []
@@ -441,8 +394,6 @@ def run_workflow(
     workflow: Workflow,
     items: Iterable[Item],
     inputs: Optional[Dict[str, Any]] = None,
-    *,
-    analyzer: Optional[Callable[[Item, Dict[str, Any]], Dict[str, Any]]] = None,
 ) -> WorkflowResult:
     effective_inputs = {**workflow.inputs, **(inputs or {})}
     indexed = [(index, copy.deepcopy(item)) for index, item in enumerate(list(items))]
@@ -450,7 +401,7 @@ def run_workflow(
     stats: List[Dict[str, Any]] = []
     output = _run_steps(
         workflow.steps, indexed, effective_inputs,
-        analyzer=analyzer, warnings=warnings, stats=stats,
+        warnings=warnings, stats=stats,
     )
     return WorkflowResult(
         items=[item for _, item in output],
@@ -464,10 +415,8 @@ def preview_workflow(
     workflow: Workflow,
     items: Iterable[Item],
     inputs: Optional[Dict[str, Any]] = None,
-    *,
-    analyzer: Optional[Callable[[Item, Dict[str, Any]], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    result = run_workflow(workflow, items, inputs, analyzer=analyzer)
+    result = run_workflow(workflow, items, inputs)
     final = [item for item in result.items]
     return {
         "ok": True,
