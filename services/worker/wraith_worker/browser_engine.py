@@ -6,13 +6,14 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-from anonymity.egress import EgressError, Route, get_egress
+from anonymity.egress import EgressClient, EgressError, Route, get_egress
 
 from wraith_worker.browser_runtime import context_options, launch_args, load_sync_playwright
 from wraith_worker.errors import RunResult, ScrapeError, ScriptError
 from wraith_worker.extraction import _build_document, _finalise_field, _resolve
 from wraith_worker.jsonld import extract_jsonld
-from wraith_core.security import UnsafeTargetError, validate_target_url
+from wraith_worker.safe_fetch import install_browser_guard, validate_worker_url
+from wraith_core.security import UnsafeTargetError
 
 
 logger = logging.getLogger(__name__)
@@ -85,8 +86,6 @@ BROWSER_EXTRACT_JS = r"""
 
 
 def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
-    from wraith_worker.browser_runtime import context_options, launch_args, load_sync_playwright
-
     try:
         sync_playwright, stealth = load_sync_playwright()
     except ImportError as exc:  # pragma: no cover - deployment dependent
@@ -120,6 +119,7 @@ def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
         context = browser.new_context(
             **context_options(stealth, egress.config.verify_tls)
         )
+        install_browser_guard(context, egress)
         page = context.new_page()
         page.set_default_timeout(20000)
         try:
@@ -131,7 +131,7 @@ def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
 
                     current_url = _resolve(current_url, step.get("url", "/"))
                     try:
-                        current_url = validate_target_url(current_url)
+                        current_url = validate_worker_url(current_url, egress)
                     except UnsafeTargetError as exc:
                         raise ScriptError(
                             f"goto blocked by security policy: {exc}"
@@ -185,7 +185,12 @@ def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
                         settle_page(page, 0)
                     except Exception:
                         logger.debug("Page settle check failed", exc_info=True)
-                    current_url = page.url
+                    try:
+                        current_url = validate_worker_url(page.url, egress)
+                    except UnsafeTargetError as exc:
+                        raise ScriptError(
+                            f"goto blocked by security policy: {exc}"
+                        ) from exc
                 elif action == "click":
                     try:
                         page.click(
@@ -298,7 +303,7 @@ def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
                 )
                 if extract.get("follow") and values.get("url"):
                     try:
-                        values["url"] = validate_target_url(values["url"], page.url)
+                        values["url"] = validate_worker_url(values["url"], egress, base=page.url)
                         page.goto(
                             values["url"],
                             wait_until="domcontentloaded",

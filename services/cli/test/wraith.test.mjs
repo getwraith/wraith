@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   applyJsonClient,
   callMcpTool,
+  probeMcp,
   clientConfigPath,
   deriveMcpUrl,
   detectClient,
@@ -40,7 +41,25 @@ function run(args, env = {}) {
   });
 }
 
-async function mockServer() {
+function toolPayload(name, args) {
+  if (name === "list_sources") return { sources: [{ id: 1, name: "Example", engine: "http", egress_mode: "tor", enabled: true }] };
+  if (name === "list_jobs") return { jobs: [{ id: 7, name: "Jobs", enabled: true, latest_run: { id: 12, status: "success" } }] };
+  if (name === "run_job") return { queued: { ok: true }, run: args.wait ? { id: 13, status: "success", items_found: 5, items_selected: 2 } : null };
+  if (name === "list_job_results") return { job_id: args.job_id, run_id: 12, count: 1, items: [{ title: "Nurse", url: "https://example.com/1", fields: { salary_range: "€ 4.000" } }] };
+  if (name === "export_job_results") return { job_id: args.job_id, run_id: 12, format: args.format, content: args.format === "json" ? "{\"run_id\":12}" : "title,url\nNurse,https://example.com/1\n" };
+  return { ok: false, error: `unknown tool ${name}` };
+}
+
+const MOCK_TOOLS = [
+  { name: "wraith_overview" },
+  { name: "list_sources" },
+  { name: "list_jobs" },
+  { name: "run_job" },
+  { name: "list_job_results" },
+  { name: "export_job_results" },
+];
+
+async function mockServer({ legacy = false } = {}) {
   const requests = [];
   const server = http.createServer((req, res) => {
     let body = "";
@@ -71,6 +90,7 @@ async function mockServer() {
       }
       if (req.url === "/api/v1/health") { res.end(JSON.stringify({ ok: true, service: "wraith-api" })); return; }
       if (req.url === "/healthz") { res.end(JSON.stringify({ ok: true, service: "wraith-mcp", auth: "account-token" })); return; }
+      if (req.url === "/mcp" && req.method === "DELETE") { res.statusCode = 204; res.end(); return; }
       if (req.url === "/mcp" && req.method === "POST") {
         if (req.headers.authorization !== "Bearer wraith_pat_mock_token_123") {
           res.statusCode = 401;
@@ -79,23 +99,65 @@ async function mockServer() {
         }
         let message = {};
         try { message = JSON.parse(body || "{}"); } catch { /* ignore */ }
+        const protocolHeader = req.headers["mcp-protocol-version"] || "";
+        const metaVersion = message.params?._meta?.["io.modelcontextprotocol/protocolVersion"] || "";
+        if (legacy && (protocolHeader === "2026-07-28" || metaVersion === "2026-07-28")) {
+          // Legacy server behavior: reject modern requests without a recognized modern JSON-RPC error.
+          res.statusCode = 400;
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id ?? null, error: { code: -32600, message: "Bad Request: Missing session ID" } }));
+          return;
+        }
+        const modern = !legacy && protocolHeader === "2026-07-28" && metaVersion === "2026-07-28";
+        if (modern) {
+          if (message.method === "server/discover") {
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
+              supportedVersions: ["2026-07-28"],
+              capabilities: { tools: {} },
+              resultType: "complete",
+              _meta: { "io.modelcontextprotocol/serverInfo": { name: "wraith", version: "0.1.0" } },
+            } }));
+            return;
+          }
+          if (message.method === "tools/list") {
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: MOCK_TOOLS, resultType: "complete" } }));
+            return;
+          }
+          if (message.method === "tools/call") {
+            const name = message.params?.name;
+            const args = message.params?.arguments || {};
+            const payload = toolPayload(name, args);
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
+              structuredContent: payload,
+              content: [{ type: "text", text: JSON.stringify(payload) }],
+              isError: false,
+              resultType: "complete",
+            } }));
+            return;
+          }
+        }
         if (message.method === "initialize") {
           res.setHeader("mcp-session-id", "mock-session");
-          res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { serverInfo: { name: "wraith" } } }));
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
+            protocolVersion: message.params?.protocolVersion || "2025-03-26",
+            capabilities: { tools: {} },
+            serverInfo: { name: "wraith", version: "0.1.0" },
+          } }));
           return;
         }
         if (message.method === "notifications/initialized") { res.statusCode = 202; res.end(); return; }
+        if (message.method === "tools/list") {
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: MOCK_TOOLS } }));
+          return;
+        }
         if (message.method === "tools/call") {
           const name = message.params?.name;
           const args = message.params?.arguments || {};
-          let payload;
-          if (name === "list_sources") payload = { sources: [{ id: 1, name: "Example", engine: "http", egress_mode: "tor", enabled: true }] };
-          else if (name === "list_jobs") payload = { jobs: [{ id: 7, name: "Jobs", enabled: true, latest_run: { id: 12, status: "success" } }] };
-          else if (name === "run_job") payload = { queued: { ok: true }, run: args.wait ? { id: 13, status: "success", items_found: 5, items_selected: 2 } : null };
-          else if (name === "list_job_results") payload = { job_id: args.job_id, run_id: 12, count: 1, items: [{ title: "Nurse", url: "https://example.com/1", fields: { salary_range: "€ 4.000" } }] };
-          else if (name === "export_job_results") payload = { job_id: args.job_id, run_id: 12, format: args.format, content: args.format === "json" ? "{\"run_id\":12}" : "title,url\nNurse,https://example.com/1\n" };
-          else payload = { ok: false, error: "unknown tool" };
-          res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: JSON.stringify(payload) }] } }));
+          const payload = toolPayload(name, args);
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
+            structuredContent: { result: payload },
+            content: [{ type: "text", text: JSON.stringify(payload) }],
+            isError: false,
+          } }));
           return;
         }
         res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { serverInfo: { name: "wraith" } } }));
@@ -225,7 +287,8 @@ test("setup codex writes TOML and reports the env export", async () => {
 test("status reports healthy app and MCP", async (t) => {
   const { server, url } = await mockServer();
   t.after(() => server.close());
-  const result = await run(["status", "--app-url", url, "--mcp-url", `${url}/mcp`]);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-status-home-"));
+  const result = await run(["status", "--app-url", url, "--mcp-url", `${url}/mcp`], { HOME: home, XDG_CONFIG_HOME: path.join(home, "xdg") });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /\[ok\] app/);
   assert.match(result.stdout, /\[ok\] mcp/);
@@ -362,11 +425,58 @@ test("client config paths and auto detection are cross-platform", () => {
   assert.equal(detectClient(env, "linux"), "cursor");
 });
 
-test("callMcpTool uses initialize, session header and tool results", async (t) => {
-  const { server, url } = await mockServer();
+test("callMcpTool uses modern stateless protocol, headers and structured content", async (t) => {
+  const { server, url, requests } = await mockServer();
   t.after(() => server.close());
   const data = await callMcpTool(`${url}/mcp`, "wraith_pat_mock_token_123", "list_jobs", {});
   assert.equal(data.jobs[0].name, "Jobs");
+  assert.equal(requests.length, 1);
+  const call = requests[0];
+  assert.equal(call.method, "POST");
+  assert.equal(call.headers["mcp-protocol-version"], "2026-07-28");
+  assert.equal(call.headers["mcp-method"], "tools/call");
+  assert.equal(call.headers["mcp-name"], "list_jobs");
+  assert.equal(call.headers["mcp-session-id"], undefined);
+  const message = JSON.parse(call.body);
+  assert.equal(message.params._meta["io.modelcontextprotocol/protocolVersion"], "2026-07-28");
+  assert.equal(message.params._meta["io.modelcontextprotocol/clientInfo"].name, "wraith-cli");
+});
+
+test("callMcpTool falls back to legacy initialize, protocol header and session cleanup", async (t) => {
+  const { server, url, requests } = await mockServer({ legacy: true });
+  t.after(() => server.close());
+  const data = await callMcpTool(`${url}/mcp`, "wraith_pat_mock_token_123", "list_jobs", {});
+  assert.equal(data.jobs[0].name, "Jobs");
+  const modernAttempt = requests[0];
+  assert.equal(modernAttempt.headers["mcp-protocol-version"], "2026-07-28");
+  const init = requests.find((r) => JSON.parse(r.body || "{}").method === "initialize");
+  const notified = requests.find((r) => JSON.parse(r.body || "{}").method === "notifications/initialized");
+  const call = requests.find((r) => JSON.parse(r.body || "{}").method === "tools/call" && r.headers["mcp-session-id"] === "mock-session");
+  const deleted = requests.find((r) => r.method === "DELETE");
+  assert.ok(init && notified && call && deleted);
+  assert.equal(init.headers["mcp-session-id"], undefined);
+  assert.equal(notified.headers["mcp-session-id"], "mock-session");
+  assert.equal(notified.headers["mcp-protocol-version"], "2025-06-18");
+  assert.equal(call.headers["mcp-session-id"], "mock-session");
+  assert.equal(call.headers["mcp-protocol-version"], "2025-06-18");
+  assert.equal(deleted.headers["mcp-session-id"], "mock-session");
+  assert.equal(deleted.headers["mcp-protocol-version"], "2025-06-18");
+});
+
+test("probeMcp reports modern and legacy server modes", async (t) => {
+  const modern = await mockServer();
+  const legacy = await mockServer({ legacy: true });
+  t.after(() => { modern.server.close(); legacy.server.close(); });
+  const modernProbe = await probeMcp(`${modern.url}/mcp`, "wraith_pat_mock_token_123");
+  assert.equal(modernProbe.mode, "modern");
+  assert.equal(modernProbe.protocolVersion, "2026-07-28");
+  assert.equal(modernProbe.tools.length, MOCK_TOOLS.length);
+  assert.equal(modernProbe.serverInfo.name, "wraith");
+  const legacyProbe = await probeMcp(`${legacy.url}/mcp`, "wraith_pat_mock_token_123");
+  assert.equal(legacyProbe.mode, "legacy");
+  assert.equal(legacyProbe.protocolVersion, "2025-06-18");
+  assert.equal(legacyProbe.tools.length, MOCK_TOOLS.length);
+  assert.ok(legacy.requests.some((r) => r.method === "DELETE"));
 });
 
 test("operational commands read sources/jobs/results and export via token", async (t) => {
@@ -388,7 +498,13 @@ test("operational commands read sources/jobs/results and export via token", asyn
   const exported = await run(["export", "7", "--format", "csv", "--output", outPath, ...args], env);
   assert.equal(exported.status, 0, exported.stderr);
   assert.match(fs.readFileSync(outPath, "utf8"), /Nurse,https:\/\/example.com\/1/);
-  const missingToken = await run(["jobs", "--app-url", url, "--mcp-url", `${url}/mcp`], { WRAITH_PAT: "" });
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-no-token-"));
+  const missingToken = await run(["jobs", "--app-url", url, "--mcp-url", `${url}/mcp`], {
+    WRAITH_PAT: "",
+    WRAITH_CLIENT: "",
+    HOME: emptyHome,
+    XDG_CONFIG_HOME: path.join(emptyHome, "xdg"),
+  });
   assert.notEqual(missingToken.status, 0);
   assert.match(missingToken.stderr, /personal token is required/i);
 });
@@ -494,4 +610,49 @@ test("status reads the saved token from a client config with --client", async (t
   ]);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /\[ok\] token: accepted/);
+});
+
+
+test("operational commands read the saved token from a client config", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-op-client-"));
+  const configPath = path.join(dir, "cursor.json");
+  fs.writeFileSync(configPath, JSON.stringify({
+    mcpServers: {
+      wraith: { url: `${url}/mcp`, headers: { Authorization: "Bearer wraith_pat_mock_token_123" } },
+    },
+  }, null, 2));
+  const explicit = await run([
+    "jobs", "--json", "--client", "cursor", "--config", configPath,
+    "--app-url", url, "--mcp-url", `${url}/mcp`,
+  ], { WRAITH_PAT: "", WRAITH_CLIENT: "", HOME: dir, XDG_CONFIG_HOME: path.join(dir, "xdg") });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.equal(JSON.parse(explicit.stdout).jobs[0].id, 7);
+  // Automatic client detection also resolves a saved token when no env token is set.
+  const cursorPath = clientConfigPath("cursor", { HOME: dir, XDG_CONFIG_HOME: path.join(dir, "xdg") }, process.platform);
+  fs.mkdirSync(path.dirname(cursorPath), { recursive: true });
+  fs.copyFileSync(configPath, cursorPath);
+  const auto = await run(["jobs", "--json", "--app-url", url, "--mcp-url", `${url}/mcp`], {
+    WRAITH_PAT: "", WRAITH_CLIENT: "", HOME: dir, XDG_CONFIG_HOME: path.join(dir, "xdg"),
+  });
+  assert.equal(auto.status, 0, auto.stderr);
+  assert.equal(JSON.parse(auto.stdout).jobs[0].id, 7);
+});
+
+test("status reports protocol and supports --json", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-status-json-"));
+  const result = await run([
+    "status", "--json", "--token", "wraith_pat_mock_token_123",
+    "--app-url", url, "--mcp-url", `${url}/mcp`,
+  ], { HOME: home, XDG_CONFIG_HOME: path.join(home, "xdg") });
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, true);
+  assert.equal(report.token.ok, true);
+  assert.equal(report.protocol.mode, "modern");
+  assert.equal(report.protocol.protocolVersion, "2026-07-28");
+  assert.equal(report.protocol.toolCount, MOCK_TOOLS.length);
 });

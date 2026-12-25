@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import re
 import secrets
 from typing import Any, Dict, List, Optional
 
@@ -404,9 +405,19 @@ def register_job_routes(app: FastAPI) -> None:
             proxy_session = str(payload.get("proxy_session")).strip().lower()
             if proxy_session not in ("rotate", "sticky"):
                 raise HTTPException(status_code=400, detail="proxy_session must be rotate or sticky.")
+        supplied_key = payload.get("idempotency_key") if isinstance(payload, dict) else None
+        idempotency_key = f"job:{job_id}:{secrets.token_hex(8)}"
+        if supplied_key is not None:
+            candidate = str(supplied_key).strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", candidate):
+                raise HTTPException(
+                    status_code=400,
+                    detail="idempotency_key must be 1-120 characters using letters, numbers, dot, dash, underscore or colon.",
+                )
+            idempotency_key = candidate
         event_payload: Dict[str, Any] = {
             "job_id": job_id,
-            "idempotency_key": f"job:{job_id}:{secrets.token_hex(8)}",
+            "idempotency_key": idempotency_key,
             "reprocess_existing": reprocess,
         }
         if proxy_session:
@@ -416,4 +427,11 @@ def register_job_routes(app: FastAPI) -> None:
         record_audit(session, actor, "job.run", "job", job_id, {"reprocess_existing": reprocess, **({"proxy_session": proxy_session} if proxy_session else {})})
         session.commit()
         session.refresh(event)
-        return {"ok": True, "outbox_id": event.id, "status": "queued", "reprocess_existing": reprocess, **({"proxy_session": proxy_session} if proxy_session else {})}
+        return {
+            "ok": True,
+            "outbox_id": event.id,
+            "idempotency_key": idempotency_key,
+            "status": "queued",
+            "reprocess_existing": reprocess,
+            **({"proxy_session": proxy_session} if proxy_session else {}),
+        }

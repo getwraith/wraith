@@ -37,12 +37,21 @@ wraith results 15 --limit 20
 WRAITH_PAT=wraith_pat_… wraith export 15 --format csv --output results.csv
 ```
 
-`wraith doctor` (same checks as `wraith status`) validates the app, MCP health
-and the personal token; pass `--token`/`WRAITH_PAT` or
+`wraith doctor` / `wraith status` validates the app, MCP health, the personal
+token, the negotiated MCP protocol version and the available tool count; add
+`--json` for machine-readable output. Pass `--token`/`WRAITH_PAT` or
 `--client <id|auto> [--config <path>]` to read the saved token from a client
-config. Operational
-commands use the personal token over MCP; set `--app-url`/`WRAITH_URL` and
+config. Operational commands resolve a token from `--token`, `WRAITH_PAT`, an
+explicit `--client`, or an automatically detected client config, so
+`wraith setup --client opencode` can be followed by `wraith sources` without
+copying the token. Set `--app-url`/`WRAITH_URL` and
 `--mcp-url`/`WRAITH_MCP_URL` when not using local defaults.
+
+The CLI speaks the MCP modern stateless protocol (`2026-07-28`, with
+`MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers plus per-request
+`_meta`) first and falls back to a legacy `initialize` session when needed;
+legacy sessions are terminated with `DELETE` after the command. It reads
+`structuredContent` when present and falls back to JSON text content.
 
 Release: use Conventional Commits (`feat(cli):`, `fix(cli):`, `BREAKING
 CHANGE:`). The `Automatic Versioning` workflow creates the `cli-vX.Y.Z` tag and

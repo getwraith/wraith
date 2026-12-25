@@ -289,3 +289,14 @@ steps:
     ]
     result = run_workflow(load_workflow(source), rows)
     assert [item.title for item in result.items] == ["B", "A", "C"]
+
+
+def test_python_step_hard_timeout_stops_infinite_loop(monkeypatch):
+    import time
+    import wraith_core.sandbox as sandbox
+
+    monkeypatch.setattr(sandbox, "MAX_PYTHON_SECONDS", 0.5)
+    started = time.monotonic()
+    with pytest.raises(SandboxError, match="time limit"):
+        run_python_step("def transform(item, ctx):\n    while True:\n        pass", {"title": "x"}, {})
+    assert time.monotonic() - started < 3.0
