@@ -154,7 +154,7 @@ export default function WorkspacesPage() {
                     }}>Permanently delete</button>
                   </div>
 
-                  <div className="panel-head" style={{ marginTop: "1.4rem" }}><h3>Members</h3><span className="panel-note">{members.length} members</span></div>
+                  <div className="panel-head" style={{ marginTop: "1.4rem" }}><h3>Members</h3><span className="panel-note">{members.length} member{members.length === 1 ? "" : "s"}</span></div>
                   <p className="muted small">Workspace admins can add existing users by username and give them a different role here than in other workspaces. At least one workspace admin is always required.</p>
                   <table className="table">
                     <thead><tr><th>User</th><th>Role</th><th>Effective permissions</th><th></th></tr></thead>
