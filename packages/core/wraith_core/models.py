@@ -1,5 +1,4 @@
 """SQLAlchemy models for Wraith's PostgreSQL schema."""
-
 from __future__ import annotations
 
 import datetime
@@ -10,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -29,9 +29,11 @@ def utcnow() -> datetime.datetime:
 
 class Source(Base):
     __tablename__ = "sources"
+    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_source_workspace_name"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
     owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     base_url: Mapped[str] = mapped_column(Text, nullable=False)
     engine: Mapped[str] = mapped_column(String(16), default="http", nullable=False)
@@ -53,6 +55,7 @@ class SourceRevision(Base):
     __table_args__ = (UniqueConstraint("source_id", "revision", name="uq_source_revision"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), nullable=False)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     recipe_yaml: Mapped[str] = mapped_column(Text, nullable=False)
@@ -66,6 +69,7 @@ class SampleSnapshot(Base):
     __tablename__ = "sample_snapshots"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), nullable=False)
     source_revision: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     url: Mapped[str] = mapped_column(Text, default="", nullable=False)
@@ -78,9 +82,11 @@ class SampleSnapshot(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
+    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_job_workspace_name"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
     owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     description: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -103,6 +109,7 @@ class JobRevision(Base):
     __table_args__ = (UniqueConstraint("job_id", "revision", name="uq_job_revision"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     workflow_yaml: Mapped[str] = mapped_column(Text, nullable=False)
@@ -117,18 +124,32 @@ class JobSource(Base):
 
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     job = relationship("Job", back_populates="sources")
 
 
 class Channel(Base):
     __tablename__ = "channels"
+    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_channel_workspace_name"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
     owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     type: Mapped[str] = mapped_column(String(16), default="webhook", nullable=False)
     url_enc: Mapped[str] = mapped_column(Text, nullable=False)
     signing_secret_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    previous_signing_secret_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    previous_secret_expires_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    secret_expires_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    secret_rotated_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    secret_reminder_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    headers_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    template: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    digest_window_start: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    digest_window_end: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    batch_window_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rate_limit_per_minute: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     mode: Mapped[str] = mapped_column(String(16), default="digest", nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_status: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
@@ -147,6 +168,7 @@ class JobChannel(Base):
 
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
     channel_id: Mapped[int] = mapped_column(ForeignKey("channels.id", ondelete="CASCADE"), primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     job = relationship("Job", back_populates="channels")
 
 
@@ -155,6 +177,7 @@ class ItemModel(Base):
     __table_args__ = (UniqueConstraint("source_id", "url", name="uq_item_source_url"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), nullable=False)
     run_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     url: Mapped[str] = mapped_column(Text, nullable=False)
@@ -170,6 +193,7 @@ class Run(Base):
     __tablename__ = "runs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     kind: Mapped[str] = mapped_column(String(16), default="source", nullable=False)
     source_id: Mapped[Optional[int]] = mapped_column(ForeignKey("sources.id", ondelete="SET NULL"), nullable=True)
     job_id: Mapped[Optional[int]] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
@@ -195,8 +219,9 @@ class RunSource(Base):
     __tablename__ = "run_sources"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), nullable=False)
-    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id", ondelete="SET NULL"), nullable=True)
+    source_id: Mapped[Optional[int]] = mapped_column(ForeignKey("sources.id", ondelete="SET NULL"), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="running", nullable=False)
     route: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     items_found: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -209,6 +234,7 @@ class Delivery(Base):
     __tablename__ = "deliveries"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     channel_id: Mapped[int] = mapped_column(ForeignKey("channels.id", ondelete="CASCADE"), nullable=False)
     job_id: Mapped[Optional[int]] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
     run_id: Mapped[Optional[int]] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
@@ -224,10 +250,31 @@ class Delivery(Base):
     updated_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class DeliveryBatch(Base):
+    """Pending digest items coalesced inside a channel's batching window."""
+
+    __tablename__ = "delivery_batches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
+    channel_id: Mapped[int] = mapped_column(ForeignKey("channels.id", ondelete="CASCADE"), nullable=False, index=True)
+    job_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    run_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    payload: Mapped[dict] = mapped_column(Json, default=dict, nullable=False)
+    item_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    due_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    delivered_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivery_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
 class OutboxEvent(Base):
     __tablename__ = "outbox_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     topic: Mapped[str] = mapped_column(String(40), nullable=False)
     payload: Mapped[dict] = mapped_column(Json, default=dict, nullable=False)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -261,6 +308,9 @@ class ApiToken(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    # NULL means the token can act in every workspace the user belongs to;
+    # a concrete id locks the token to that one workspace.
+    workspace_id: Mapped[Optional[int]] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=True, index=True)
     label: Mapped[str] = mapped_column(String(100), default="", nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     prefix: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -275,6 +325,7 @@ class OAuthClient(Base):
     __tablename__ = "oauth_clients"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     client_id: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
     client_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     redirect_uris: Mapped[list] = mapped_column(Json, default=list, nullable=False)
@@ -285,6 +336,7 @@ class OAuthCode(Base):
     __tablename__ = "oauth_codes"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     code_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     client_id: Mapped[str] = mapped_column(String(80), nullable=False)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
@@ -301,15 +353,29 @@ class Workspace(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(80), default="Wraith", nullable=False)
+    slug: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, default="default", server_default="default", index=True)
+    owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     setup_completed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class WorkspaceMember(Base):
+    __tablename__ = "workspace_members"
+
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16), default="viewer", nullable=False)
+    permissions: Mapped[Optional[list]] = mapped_column(Json, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class UserInvite(Base):
     __tablename__ = "user_invites"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, default=1, server_default="1", index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     email: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     role: Mapped[str] = mapped_column(String(16), default="viewer", nullable=False)
@@ -324,6 +390,7 @@ class AuditEvent(Base):
     __tablename__ = "audit_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[Optional[int]] = mapped_column(ForeignKey("workspace.id", ondelete="SET NULL"), nullable=True, default=1, index=True)
     actor_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     actor_name: Mapped[str] = mapped_column(String(100), default="", nullable=False)
     action: Mapped[str] = mapped_column(String(80), nullable=False)

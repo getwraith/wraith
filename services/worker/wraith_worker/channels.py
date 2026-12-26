@@ -232,17 +232,12 @@ MAX_SOURCES_IN_HEADING = 4
 
 
 def _job_item(item: ScrapedDocument) -> Dict[str, Any]:
-    analysis = item.metadata.get("analysis") or {}
     return {
         "url": item.url,
         "title": item.title or item.url,
         "published": item.published,
         "content": (item.text or "")[:MAX_CONTENT],
         "source": item.source,
-        "summary": analysis.get("summary") or "",
-        "category": analysis.get("category") or "",
-        "tags": analysis.get("tags") or [],
-        "relevant": analysis.get("relevant"),
     }
 
 
@@ -262,8 +257,7 @@ def _job_heading(job: Dict[str, Any], items: List[ScrapedDocument]) -> str:
 
 
 def _job_line(item: ScrapedDocument) -> str:
-    analysis = item.metadata.get("analysis") or {}
-    summary = analysis.get("summary") or (item.text or "").strip()[:MAX_CONTENT]
+    summary = (item.text or "").strip()[:MAX_CONTENT]
     prefix = f"[{item.source}] " if item.source else ""
     return f"{prefix}{summary}"
 
@@ -310,14 +304,11 @@ def _job_discord_payload(job, items, test):
         return {"content": f"Wraith job **{job['name']}** is connected."}
     embeds = []
     for item in items[:MAX_ITEMS_PER_MESSAGE]:
-        analysis = item.metadata.get("analysis") or {}
         embeds.append(
             {
                 "title": (item.title or item.url)[:250],
                 "url": item.url,
-                "description": (
-                    analysis.get("summary") or (item.text or "")[:2000]
-                )[:2000],
+                "description": (item.text or "")[:2000],
                 "color": 0x087E83,
                 "footer": {"text": f"{item.source} · {job['name']}"[:200]},
             }

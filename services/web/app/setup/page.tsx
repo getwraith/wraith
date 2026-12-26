@@ -106,7 +106,7 @@ export default function SetupPage() {
         <div className="setup-steps" aria-label="Setup progress">
           {["Admin account", "Team & SSO", "Ready"].map((label, index) => (
             <div key={label} className={`setup-step ${index === step ? "active" : index < step ? "done" : ""}`}>
-              <span>{index < step ? "✓" : index + 1}</span>{label}
+              <span>{index < step ? <Check size={13} strokeWidth={2.5} aria-hidden="true" /> : index + 1}</span>{label}
             </div>
           ))}
         </div>

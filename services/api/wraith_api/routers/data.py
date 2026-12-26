@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import datetime
 import io
 import json
 import os
@@ -25,6 +26,7 @@ from wraith_core.models import (
     utcnow,
 )
 from wraith_api.deps import get_session, record_audit, require_permission
+from wraith_core.workspaces import scoped_get
 from wraith_api.presenters import iso, run_out
 
 
@@ -36,9 +38,9 @@ def register_data_routes(app: FastAPI) -> None:
         idempotency_key: Optional[str] = None,
         limit: int = 50,
         session: Session = Depends(get_session),
-        _=Depends(require_permission("workspace:read")),
+        actor=Depends(require_permission("workspace:read")),
     ):
-        query = select(Run).order_by(Run.id.desc()).limit(max(1, min(limit, 200)))
+        query = select(Run).where(Run.workspace_id == actor["workspace_id"]).order_by(Run.id.desc()).limit(max(1, min(limit, 200)))
         if job_id is not None:
             query = query.where(Run.job_id == job_id)
         if source_id is not None:
@@ -75,10 +77,10 @@ def register_data_routes(app: FastAPI) -> None:
         source_id: Optional[int] = None,
         limit: int = 1000,
         session: Session = Depends(get_session),
-        _=Depends(require_permission("workspace:read")),
+        actor=Depends(require_permission("workspace:read")),
     ):
         limit = max(1, min(limit, 10000))
-        query = select(Run).order_by(Run.id.desc()).limit(limit)
+        query = select(Run).where(Run.workspace_id == actor["workspace_id"]).order_by(Run.id.desc()).limit(limit)
         if job_id is not None:
             query = query.where(Run.job_id == job_id)
         if source_id is not None:
@@ -115,7 +117,7 @@ def register_data_routes(app: FastAPI) -> None:
         q: Optional[str] = None,
         limit: int = 5000,
         session: Session = Depends(get_session),
-        _=Depends(require_permission("workspace:read")),
+        actor=Depends(require_permission("workspace:read")),
     ):
         limit = max(1, min(limit, 10000))
         query = (
@@ -123,6 +125,7 @@ def register_data_routes(app: FastAPI) -> None:
             .join(Source, ItemModel.source_id == Source.id, isouter=True)
             .join(Run, ItemModel.run_id == Run.id, isouter=True)
             .join(Job, Run.job_id == Job.id, isouter=True)
+            .where(ItemModel.workspace_id == actor["workspace_id"])
             .order_by(ItemModel.id.desc())
             .limit(limit)
         )
@@ -158,15 +161,15 @@ def register_data_routes(app: FastAPI) -> None:
         return _export_response(rows, columns, format, "wraith-items", {"exported_at": iso(utcnow()), "items": rows})
 
     @app.get("/api/v1/runs/{run_id}")
-    def get_run(run_id: int, session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
-        run = session.get(Run, run_id)
+    def get_run(run_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("workspace:read"))):
+        run = scoped_get(session, Run, run_id, actor["workspace_id"])
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found.")
         return {"run": run_out(run, session, include_results=True)}
 
     @app.post("/api/v1/runs/{run_id}/cancel")
     def cancel_run(run_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("jobs:write", csrf=True))):
-        run = session.get(Run, run_id)
+        run = scoped_get(session, Run, run_id, actor["workspace_id"])
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found.")
         if run.status not in ("running", "queued"):
@@ -181,7 +184,7 @@ def register_data_routes(app: FastAPI) -> None:
 
     @app.post("/api/v1/runs/{run_id}/retry", status_code=202)
     def retry_run(run_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("jobs:write", csrf=True))):
-        run = session.get(Run, run_id)
+        run = scoped_get(session, Run, run_id, actor["workspace_id"])
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found.")
         if run.job_id:
@@ -196,7 +199,7 @@ def register_data_routes(app: FastAPI) -> None:
             payload = {"source_id": run.source_id, "idempotency_key": f"source:{run.source_id}:{secrets.token_hex(8)}"}
         else:
             raise HTTPException(status_code=400, detail="This run has no job or source to retry.")
-        event = OutboxEvent(topic=topic, payload=payload)
+        event = OutboxEvent(workspace_id=actor["workspace_id"], topic=topic, payload=payload)
         session.add(event)
         record_audit(session, actor, "run.retry", "run", run.id, {})
         session.commit()
@@ -208,9 +211,9 @@ def register_data_routes(app: FastAPI) -> None:
         run_id: int,
         format: str = "csv",
         session: Session = Depends(get_session),
-        _=Depends(require_permission("workspace:read")),
+        actor=Depends(require_permission("workspace:read")),
     ):
-        run = session.get(Run, run_id)
+        run = scoped_get(session, Run, run_id, actor["workspace_id"])
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found.")
         items = run.selected_items or []
@@ -233,12 +236,12 @@ def register_data_routes(app: FastAPI) -> None:
         q: Optional[str] = None,
         limit: int = 100,
         session: Session = Depends(get_session),
-        _=Depends(require_permission("workspace:read")),
+        actor=Depends(require_permission("workspace:read")),
     ):
         limit = max(1, min(limit, 500))
-        query = select(ItemModel)
+        query = select(ItemModel).where(ItemModel.workspace_id == actor["workspace_id"])
         if job_id is not None:
-            job = session.get(Job, job_id)
+            job = scoped_get(session, Job, job_id, actor["workspace_id"])
             if job is None:
                 raise HTTPException(status_code=404, detail="Job not found.")
             query = query.join(Run, ItemModel.run_id == Run.id).where(Run.job_id == job_id)
@@ -257,6 +260,7 @@ def register_data_routes(app: FastAPI) -> None:
             "items": [
                 {
                     "id": row.id,
+                    "workspace_id": row.workspace_id,
                     "source_id": row.source_id,
                     "title": row.title,
                     "url": row.url,
@@ -276,7 +280,7 @@ def register_data_routes(app: FastAPI) -> None:
         q: Optional[str] = None,
         limit: int = 500,
         session: Session = Depends(get_session),
-        _=Depends(require_permission("workspace:read")),
+        actor=Depends(require_permission("workspace:read")),
     ):
         limit = max(1, min(limit, 1000))
         query = (
@@ -284,6 +288,7 @@ def register_data_routes(app: FastAPI) -> None:
             .join(Source, ItemModel.source_id == Source.id, isouter=True)
             .join(Run, ItemModel.run_id == Run.id, isouter=True)
             .join(Job, Run.job_id == Job.id, isouter=True)
+            .where(ItemModel.workspace_id == actor["workspace_id"])
             .order_by(ItemModel.id.desc())
             .limit(limit)
         )
@@ -303,6 +308,7 @@ def register_data_routes(app: FastAPI) -> None:
         def item_out(item: ItemModel, source: Optional[Source]) -> Dict[str, Any]:
             return {
                 "id": item.id,
+                "workspace_id": item.workspace_id,
                 "source_id": item.source_id,
                 "source_name": source.name if source else f"Source {item.source_id}",
                 "run_id": item.run_id,
@@ -360,21 +366,46 @@ def register_data_routes(app: FastAPI) -> None:
         result_groups.sort(key=lambda entry: entry["job"] is None)
         return {"total": len(rows), "groups": result_groups, "truncated": len(rows) >= limit}
 
-    @app.get("/api/v1/deliveries")
-    def list_deliveries(
+    def _parse_day(value: Optional[str], *, end: bool = False) -> Optional[datetime.datetime]:
+        raw = str(value or "").strip()
+        if not raw:
+            return None
+        try:
+            if len(raw) == 10:
+                parsed = datetime.datetime.strptime(raw, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc)
+                if end:
+                    parsed += datetime.timedelta(days=1)
+                return parsed
+            parsed = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+            return parsed
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Dates must use YYYY-MM-DD or ISO 8601 format.")
+
+    def _delivery_rows(
+        session: Session,
+        workspace_id: int,
+        *,
         job_id: Optional[int] = None,
         channel_id: Optional[int] = None,
         status: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        q: Optional[str] = None,
         limit: int = 50,
-        session: Session = Depends(get_session),
-        _=Depends(require_permission("workspace:read")),
     ):
+        start = _parse_day(date_from)
+        end = _parse_day(date_to, end=True)
+        if start and end and start >= end:
+            raise HTTPException(status_code=400, detail="date_from must be before date_to.")
         query = (
             select(Delivery, Channel.name, Job.name)
             .outerjoin(Channel, Delivery.channel_id == Channel.id)
             .outerjoin(Job, Delivery.job_id == Job.id)
+            .where(Delivery.workspace_id == workspace_id)
             .order_by(Delivery.id.desc())
-            .limit(max(1, min(limit, 200)))
+            .limit(max(1, min(limit, 10000)))
         )
         if job_id is not None:
             query = query.where(Delivery.job_id == job_id)
@@ -382,29 +413,106 @@ def register_data_routes(app: FastAPI) -> None:
             query = query.where(Delivery.channel_id == channel_id)
         if status:
             query = query.where(Delivery.status == status)
+        if start:
+            query = query.where(Delivery.created_at >= start)
+        if end:
+            query = query.where(Delivery.created_at < end)
+        if q and q.strip():
+            needle = f"%{q.strip()[:120]}%"
+            query = query.where(
+                (Channel.name.ilike(needle))
+                | (Job.name.ilike(needle))
+                | (Delivery.error.ilike(needle))
+                | (Delivery.status.ilike(needle))
+                | (Delivery.delivery_key.ilike(needle))
+            )
+        rows = session.execute(query).all()
+        return [
+            {
+                "id": row.id,
+                "workspace_id": row.workspace_id,
+                "channel_id": row.channel_id,
+                "channel_name": channel_name,
+                "job_id": row.job_id,
+                "job_name": job_name,
+                "run_id": row.run_id,
+                "status": row.status,
+                "http_status": row.http_status,
+                "items": row.items,
+                "attempts": int(row.attempts or 0),
+                "duration_ms": row.duration_ms,
+                "bytes_sent": row.bytes_sent,
+                "error": row.error,
+                "delivery_key": row.delivery_key,
+                "created_at": iso(row.created_at),
+                "updated_at": iso(row.updated_at),
+            }
+            for row, channel_name, job_name in rows
+        ]
+
+    @app.get("/api/v1/deliveries")
+    def list_deliveries(
+        job_id: Optional[int] = None,
+        channel_id: Optional[int] = None,
+        status: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        q: Optional[str] = None,
+        limit: int = 50,
+        session: Session = Depends(get_session),
+        actor=Depends(require_permission("workspace:read")),
+    ):
         return {
-            "deliveries": [
-                {
-                    "id": row.id,
-                    "channel_id": row.channel_id,
-                    "channel_name": channel_name,
-                    "job_id": row.job_id,
-                    "job_name": job_name,
-                    "run_id": row.run_id,
-                    "status": row.status,
-                    "http_status": row.http_status,
-                    "items": row.items,
-                    "attempts": int(row.attempts or 0),
-                    "duration_ms": row.duration_ms,
-                    "bytes_sent": row.bytes_sent,
-                    "error": row.error,
-                    "delivery_key": row.delivery_key,
-                    "created_at": iso(row.created_at),
-                    "updated_at": iso(row.updated_at),
-                }
-                for row, channel_name, job_name in session.execute(query).all()
-            ]
+            "deliveries": _delivery_rows(
+                session,
+                actor["workspace_id"],
+                job_id=job_id,
+                channel_id=channel_id,
+                status=status,
+                date_from=date_from,
+                date_to=date_to,
+                q=q,
+                limit=max(1, min(limit, 200)),
+            ),
+            "filters": {"date_from": date_from, "date_to": date_to, "status": status, "q": q},
         }
+
+    @app.get("/api/v1/deliveries/export")
+    def export_deliveries(
+        format: str = "csv",
+        job_id: Optional[int] = None,
+        channel_id: Optional[int] = None,
+        status: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        q: Optional[str] = None,
+        limit: int = 5000,
+        session: Session = Depends(get_session),
+        actor=Depends(require_permission("workspace:read")),
+    ):
+        rows = _delivery_rows(
+            session,
+            actor["workspace_id"],
+            job_id=job_id,
+            channel_id=channel_id,
+            status=status,
+            date_from=date_from,
+            date_to=date_to,
+            q=q,
+            limit=max(1, min(limit, 10000)),
+        )
+        columns = [
+            "id", "channel_id", "channel_name", "job_id", "job_name", "run_id", "status",
+            "http_status", "items", "attempts", "duration_ms", "bytes_sent", "error",
+            "delivery_key", "created_at", "updated_at",
+        ]
+        return _export_response(
+            rows,
+            columns,
+            format,
+            "wraith-deliveries",
+            {"exported_at": iso(utcnow()), "workspace_id": actor["workspace_id"], "deliveries": rows},
+        )
 
     @app.post("/api/v1/deliveries/{delivery_id}/retry")
     def retry_delivery(
@@ -412,16 +520,16 @@ def register_data_routes(app: FastAPI) -> None:
         session: Session = Depends(get_session),
         actor=Depends(require_permission("channels:write", csrf=True)),
     ):
-        delivery = session.get(Delivery, delivery_id)
+        delivery = scoped_get(session, Delivery, delivery_id, actor["workspace_id"])
         if delivery is None:
             raise HTTPException(status_code=404, detail="Delivery not found.")
         if delivery.status == "ok":
             raise HTTPException(status_code=409, detail="This delivery already succeeded.")
         if not delivery.job_id or not delivery.run_id:
             raise HTTPException(status_code=400, detail="Only job deliveries can be retried.")
-        job = session.get(Job, delivery.job_id)
-        run = session.get(Run, delivery.run_id)
-        channel = session.get(Channel, delivery.channel_id)
+        job = scoped_get(session, Job, delivery.job_id, actor["workspace_id"]) if delivery.job_id else None
+        run = scoped_get(session, Run, delivery.run_id, actor["workspace_id"]) if delivery.run_id else None
+        channel = scoped_get(session, Channel, delivery.channel_id, actor["workspace_id"])
         if job is None or run is None or channel is None:
             raise HTTPException(status_code=400, detail="The related job, run or channel no longer exists.")
         items = [
@@ -437,6 +545,7 @@ def register_data_routes(app: FastAPI) -> None:
         delivery.error = "Retry queued."
         delivery.updated_at = utcnow()
         event = OutboxEvent(
+            workspace_id=actor["workspace_id"],
             topic="delivery",
             payload={
                 "channel_id": channel.id,
@@ -460,9 +569,9 @@ def register_data_routes(app: FastAPI) -> None:
         return {"ok": True, "outbox_id": event.id, "delivery_id": delivery.id, "status": "pending"}
 
     @app.get("/api/v1/queue/stats")
-    def queue_stats(session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
-        pending = session.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.published_at.is_(None))) or 0
-        published = session.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.published_at.is_not(None))) or 0
+    def queue_stats(session: Session = Depends(get_session), actor=Depends(require_permission("workspace:read"))):
+        pending = session.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.workspace_id == actor["workspace_id"], OutboxEvent.published_at.is_(None))) or 0
+        published = session.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.workspace_id == actor["workspace_id"], OutboxEvent.published_at.is_not(None))) or 0
         river = {}
         river_error = None
         orchestrator = os.getenv("WRAITH_ORCHESTRATOR_INTERNAL_URL", "")

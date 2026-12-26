@@ -301,6 +301,24 @@ class RemoteMCPAuthMiddleware:
             )
             return
 
+        # Workspace selection: a workspace-scoped token is locked to its
+        # workspace; an all-workspaces token may choose any accessible one via
+        # X-Wraith-Workspace (or falls back to its default workspace).
+        requested_workspace = _header_value(scope.get("headers", []), "x-wraith-workspace") or _header_value(scope.get("headers", []), "x-wraith-workspace-id")
+        token_workspace = actor.get("workspace_id")
+        allowed_workspaces = {str(item) for item in (actor.get("workspace_ids") or [])}
+        if token_workspace is not None:
+            if requested_workspace and str(requested_workspace).strip() != str(token_workspace):
+                await _respond(send, 403, {"detail": "This token is scoped to a different workspace."})
+                return
+            selected_workspace = str(token_workspace)
+        else:
+            candidate = (requested_workspace or "").strip() or str(actor.get("active_workspace_id") or "")
+            if candidate and allowed_workspaces and candidate not in allowed_workspaces:
+                await _respond(send, 403, {"detail": "You do not have access to that workspace."})
+                return
+            selected_workspace = candidate
+
         headers = [
             (key, value)
             for key, value in scope.get("headers", [])
@@ -309,6 +327,8 @@ class RemoteMCPAuthMiddleware:
                 b"x-wraith-actor-role",
                 b"x-wraith-actor-permissions",
                 b"x-wraith-actor-user-id",
+                b"x-wraith-workspace",
+                b"x-wraith-workspace-id",
             )
         ]
         headers.append((b"x-wraith-actor-user", str(actor["user"]).encode("utf-8")))
@@ -317,6 +337,8 @@ class RemoteMCPAuthMiddleware:
             headers.append((b"x-wraith-actor-user-id", str(actor["user_id"]).encode("ascii")))
         if isinstance(actor.get("permissions"), list):
             headers.append((b"x-wraith-actor-permissions", ",".join(str(p) for p in actor["permissions"]).encode("latin-1")))
+        if selected_workspace:
+            headers.append((b"x-wraith-workspace", selected_workspace.encode("ascii")))
         scope = dict(scope)
         scope["headers"] = headers
         await self.app(scope, receive, send)

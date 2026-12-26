@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Optional
 
 from fastapi import FastAPI
@@ -16,9 +17,12 @@ from wraith_api.routers.jobs import register_job_routes
 from wraith_api.routers.oauth import register_oauth_routes
 from wraith_api.routers.pages import register_page_routes
 from wraith_api.routers.proxies import register_proxy_routes
+from wraith_api.routers.resources import register_resource_action_routes
+from wraith_api.routers.scim import register_scim_routes
 from wraith_api.routers.setup import register_setup_routes
 from wraith_api.routers.users import register_user_routes
 from wraith_api.routers.sources import register_source_routes
+from wraith_api.routers.workspaces import register_workspace_routes
 
 INTERNAL_TOKEN_ENV = "WRAITH_INTERNAL_TOKEN"
 
@@ -60,4 +64,24 @@ def create_app(
     register_setup_routes(app)
     register_proxy_routes(app)
     register_oauth_routes(app)
+    register_workspace_routes(app)
+    register_resource_action_routes(app)
+    register_scim_routes(app)
+
+    @app.middleware("http")
+    async def workspace_path_prefix(request, call_next):
+        """Allow /api/v1/workspaces/<id|slug>/<resource> as a workspace selector."""
+        match = re.match(r"^/api/v1/workspaces/([^/]+)/(.+)$", request.url.path)
+        if match:
+            key, rest = match.group(1), match.group(2)
+            first = rest.split("/", 1)[0]
+            if first not in {"members", "invites", "restore"} and not key.isdigit():
+                # Slug-style resource prefix (numeric ids are handled below too).
+                pass
+            if first not in {"members", "invites", "restore"}:
+                request.scope["path"] = "/api/v1/" + rest
+                request.scope["raw_path"] = request.scope["path"].encode("utf-8")
+                request.state.workspace_key = key
+        return await call_next(request)
+
     return app

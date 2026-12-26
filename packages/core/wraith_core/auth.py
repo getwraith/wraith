@@ -215,21 +215,28 @@ def ensure_bootstrap_admin(factory, admin: AdminConfig) -> None:
 
     if not admin.password_hash:
         return
+    from wraith_core.models import WorkspaceMember
+    from wraith_core.setup import ensure_workspace
+
     with factory() as session:
         count = session.scalar(select(func.count()).select_from(User))
         if count and count > 0:
             return
-        session.add(
-            User(
-                username=admin.username,
-                display_name=admin.username,
-                password_hash=admin.password_hash,
-                role="admin",
-                enabled=True,
-                auth_source="local",
-                created_at=datetime.now(timezone.utc),
-            )
+        user = User(
+            username=admin.username,
+            display_name=admin.username,
+            password_hash=admin.password_hash,
+            role="admin",
+            enabled=True,
+            auth_source="local",
+            created_at=datetime.now(timezone.utc),
         )
+        session.add(user)
+        session.flush()
+        workspace = ensure_workspace(session, owner_id=user.id)
+        if workspace.owner_id is None:
+            workspace.owner_id = user.id
+        session.add(WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role="admin", permissions=None, created_at=datetime.now(timezone.utc)))
         session.commit()
 
 

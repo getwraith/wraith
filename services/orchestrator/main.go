@@ -90,6 +90,8 @@ func main() {
 	river.AddWorker(workers, &DeliveryWorker{API: api})
 	river.AddWorker(workers, &RelayWorker{Pool: pool})
 	river.AddWorker(workers, &ScanWorker{Pool: pool})
+	river.AddWorker(workers, &BatchReleaseWorker{API: api})
+	river.AddWorker(workers, &SecretReminderWorker{API: api})
 
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Logger: logger,
@@ -113,6 +115,20 @@ func main() {
 					return ScanArgs{}, &river.InsertOpts{Queue: "maintenance", MaxAttempts: 3}
 				},
 				&river.PeriodicJobOpts{ID: "schedule-scan", RunOnStart: true},
+			),
+			river.NewPeriodicJob(
+				river.PeriodicInterval(30*time.Second),
+				func() (river.JobArgs, *river.InsertOpts) {
+					return BatchReleaseArgs{}, &river.InsertOpts{Queue: "delivery", MaxAttempts: 3}
+				},
+				&river.PeriodicJobOpts{ID: "delivery-batch-release", RunOnStart: true},
+			),
+			river.NewPeriodicJob(
+				river.PeriodicInterval(time.Hour),
+				func() (river.JobArgs, *river.InsertOpts) {
+					return SecretReminderArgs{}, &river.InsertOpts{Queue: "maintenance", MaxAttempts: 3}
+				},
+				&river.PeriodicJobOpts{ID: "channel-secret-reminders", RunOnStart: true},
 			),
 		},
 	})

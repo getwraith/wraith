@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 
 from wraith_core.auth import ROLES, hash_api_token
 from wraith_core.models import UserInvite, Workspace, utcnow
+from wraith_core.workspaces import ensure_workspace as _ensure_workspace, workspace_name as _workspace_name
 
 INVITE_PREFIX = "wraith_invite_"
 DEFAULT_WORKSPACE_NAME = "Wraith"
@@ -27,28 +28,12 @@ def clean_workspace_name(value: Optional[str]) -> str:
     return name[:80]
 
 
-def ensure_workspace(session, name: Optional[str] = None, *, complete: bool = False) -> Workspace:
-    workspace = session.get(Workspace, 1)
-    if workspace is None:
-        workspace = Workspace(
-            id=1,
-            name=clean_workspace_name(name),
-            setup_completed_at=utcnow() if complete else None,
-            created_at=utcnow(),
-        )
-        session.add(workspace)
-        session.flush()
-    else:
-        if name:
-            workspace.name = clean_workspace_name(name)
-        if complete and workspace.setup_completed_at is None:
-            workspace.setup_completed_at = utcnow()
-    return workspace
+def ensure_workspace(session, name: Optional[str] = None, *, complete: bool = False, owner_id: Optional[int] = None) -> Workspace:
+    return _ensure_workspace(session, name, complete=complete, owner_id=owner_id, workspace_id=1)
 
 
 def workspace_name(session) -> str:
-    workspace = session.get(Workspace, 1)
-    return workspace.name if workspace else DEFAULT_WORKSPACE_NAME
+    return _workspace_name(session)
 
 
 def new_invite_token() -> tuple[str, str]:
@@ -80,6 +65,7 @@ def invite_is_active(invite: UserInvite) -> bool:
 def invite_public(invite: UserInvite, *, accepted_by: Optional[str] = None) -> Dict[str, Any]:
     return {
         "id": invite.id,
+        "workspace_id": getattr(invite, "workspace_id", 1),
         "email": invite.email,
         "role": invite.role,
         "created_by_id": invite.created_by_id,

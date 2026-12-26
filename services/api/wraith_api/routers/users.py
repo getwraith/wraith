@@ -17,33 +17,43 @@ from wraith_core.auth import (
     normalize_permissions,
     user_public,
 )
-from wraith_core.models import ApiToken, AuditEvent, Channel, Job, Source, User, utcnow
+from wraith_core.models import ApiToken, AuditEvent, Channel, Job, Source, User, Workspace, WorkspaceMember, utcnow
+from wraith_core.workspaces import (
+    accessible_workspaces,
+    deprovision_user,
+    ensure_membership,
+    handover_resources,
+    membership_permissions,
+    orphaned_resources,
+    owned_counts,
+    sync_default_membership,
+)
 from wraith_api.deps import (
+    ensure_permission,
     get_session,
     record_audit,
     require_csrf,
+    require_instance_admin,
     require_permission,
     require_user,
 )
 from wraith_api.schemas import HandoverIn, TokenIn, UserIn, UserPatch
 
 
+def _require_instance_manager(actor: Dict[str, Any]) -> None:
+    if actor.get("internal") and not actor.get("actor_authenticated"):
+        return
+    if actor.get("instance_role") != "admin":
+        raise HTTPException(status_code=403, detail="Requires an instance admin.")
+    ensure_permission(actor, "users:manage")
+
+
 def _owned_counts(session: Session, user_id: int) -> Dict[str, int]:
-    return {
-        "sources": int(session.scalar(select(func.count()).select_from(Source).where(Source.owner_id == user_id)) or 0),
-        "jobs": int(session.scalar(select(func.count()).select_from(Job).where(Job.owner_id == user_id)) or 0),
-        "channels": int(session.scalar(select(func.count()).select_from(Channel).where(Channel.owner_id == user_id)) or 0),
-    }
+    return owned_counts(session, user_id)
 
 
 def _handover_resources(session: Session, from_user_id: int, to_user_id: int) -> Dict[str, int]:
-    counts: Dict[str, int] = {}
-    for model, key in ((Source, "sources"), (Job, "jobs"), (Channel, "channels")):
-        rows = session.scalars(select(model).where(model.owner_id == from_user_id)).all()
-        for row in rows:
-            row.owner_id = to_user_id
-        counts[key] = len(rows)
-    return counts
+    return handover_resources(session, from_user_id, to_user_id)
 
 
 def _token_public(token: ApiToken) -> Dict[str, Any]:
@@ -52,6 +62,8 @@ def _token_public(token: ApiToken) -> Dict[str, Any]:
         "label": token.label,
         "prefix": token.prefix,
         "role_override": token.role_override,
+        "workspace_id": token.workspace_id,
+        "all_workspaces": token.workspace_id is None,
         "created_at": token.created_at.isoformat() if token.created_at else None,
         "expires_at": token.expires_at.isoformat() if token.expires_at else None,
         "last_used_at": token.last_used_at.isoformat() if token.last_used_at else None,
@@ -62,6 +74,7 @@ def _token_public(token: ApiToken) -> Dict[str, Any]:
 def _audit_public(event: AuditEvent) -> Dict[str, Any]:
     return {
         "id": event.id,
+        "workspace_id": event.workspace_id,
         "actor": event.actor_name,
         "action": event.action,
         "entity_type": event.entity_type,
@@ -73,7 +86,8 @@ def _audit_public(event: AuditEvent) -> Dict[str, Any]:
 
 def register_user_routes(app: FastAPI) -> None:
     @app.get("/api/v1/users")
-    def list_users(session: Session = Depends(get_session), _=Depends(require_permission("users:manage"))):
+    def list_users(session: Session = Depends(get_session), actor=Depends(require_instance_admin)):
+        _require_instance_manager(actor)
         users = session.scalars(select(User).order_by(User.username)).all()
         return {
             "users": [
@@ -86,8 +100,9 @@ def register_user_routes(app: FastAPI) -> None:
     def create_user(
         payload: UserIn,
         session: Session = Depends(get_session),
-        actor=Depends(require_permission("users:manage", csrf=True)),
+        actor=Depends(require_csrf),
     ):
+        _require_instance_manager(actor)
         username = payload.username.strip()
         if not username or len(username) > 80:
             raise HTTPException(status_code=400, detail="Username is required and must be 80 characters or fewer.")
@@ -114,6 +129,7 @@ def register_user_routes(app: FastAPI) -> None:
         )
         session.add(user)
         session.flush()
+        sync_default_membership(session, user)
         record_audit(
             session, actor, "user.create", "user", user.id,
             {"username": username, "role": payload.role, "permissions": effective_permissions(user)},
@@ -127,8 +143,9 @@ def register_user_routes(app: FastAPI) -> None:
         user_id: int,
         payload: UserPatch,
         session: Session = Depends(get_session),
-        actor=Depends(require_permission("users:manage", csrf=True)),
+        actor=Depends(require_csrf),
     ):
+        _require_instance_manager(actor)
         user = session.get(User, user_id)
         if user is None:
             raise HTTPException(status_code=404, detail="User not found.")
@@ -163,6 +180,7 @@ def register_user_routes(app: FastAPI) -> None:
         user.role = new_role
         user.permissions = new_permissions
         user.enabled = new_enabled
+        sync_default_membership(session, user)
         if payload.password:
             if len(payload.password) < 8:
                 raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
@@ -176,13 +194,66 @@ def register_user_routes(app: FastAPI) -> None:
         session.refresh(user)
         return {"user": user_public(user)}
 
+    @app.get("/api/v1/users/orphans")
+    def list_orphaned_resources(
+        session: Session = Depends(get_session),
+        actor=Depends(require_instance_admin),
+    ):
+        _require_instance_manager(actor)
+        return orphaned_resources(session)
+
+    @app.get("/api/v1/users/{user_id}/resources")
+    def user_resources(
+        user_id: int,
+        session: Session = Depends(get_session),
+        actor=Depends(require_instance_admin),
+    ):
+        _require_instance_manager(actor)
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail="User not found.")
+
+        def rows(model):
+            return [
+                {"id": row.id, "name": row.name, "workspace_id": row.workspace_id}
+                for row in session.scalars(select(model).where(model.owner_id == user_id).order_by(model.id)).all()
+            ]
+
+        resources = {"sources": rows(Source), "jobs": rows(Job), "channels": rows(Channel)}
+        return {
+            "user_id": user.id,
+            "username": user.username,
+            "enabled": bool(user.enabled),
+            "counts": {key: len(value) for key, value in resources.items()},
+            "resources": resources,
+            "orphaned": not bool(user.enabled),
+        }
+
+    @app.post("/api/v1/users/{user_id}/deprovision")
+    def deprovision_user_endpoint(
+        user_id: int,
+        payload: Optional[Dict[str, Any]] = None,
+        session: Session = Depends(get_session),
+        actor=Depends(require_csrf),
+    ):
+        _require_instance_manager(actor)
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail="User not found.")
+        if actor.get("uid") == user.id:
+            raise HTTPException(status_code=400, detail="You cannot deprovision your own account.")
+        result = deprovision_user(session, user, actor=actor, reason=str((payload or {}).get("reason") or "admin_deprovision")[:120])
+        session.commit()
+        return {"ok": True, **result}
+
     @app.post("/api/v1/users/{user_id}/handover")
     def handover_user_resources(
         user_id: int,
         payload: HandoverIn,
         session: Session = Depends(get_session),
-        actor=Depends(require_permission("users:manage", csrf=True)),
+        actor=Depends(require_csrf),
     ):
+        _require_instance_manager(actor)
         user = session.get(User, user_id)
         if user is None:
             raise HTTPException(status_code=404, detail="User not found.")
@@ -210,8 +281,9 @@ def register_user_routes(app: FastAPI) -> None:
     def delete_user(
         user_id: int,
         session: Session = Depends(get_session),
-        actor=Depends(require_permission("users:manage", csrf=True)),
+        actor=Depends(require_csrf),
     ):
+        _require_instance_manager(actor)
         user = session.get(User, user_id)
         if user is None:
             raise HTTPException(status_code=404, detail="User not found.")
@@ -233,6 +305,7 @@ def register_user_routes(app: FastAPI) -> None:
                 raise HTTPException(status_code=400, detail="Add another active admin before deleting this user.")
             target = None
         transferred = _handover_resources(session, user.id, target.id) if target is not None else {"sources": 0, "jobs": 0, "channels": 0}
+        session.query(WorkspaceMember).filter(WorkspaceMember.user_id == user.id).delete(synchronize_session=False)
         record_audit(
             session,
             actor,
@@ -257,9 +330,14 @@ def register_user_routes(app: FastAPI) -> None:
         }
 
     @app.get("/api/v1/audit")
-    def list_audit(limit: int = 50, session: Session = Depends(get_session), _=Depends(require_permission("audit:view"))):
+    def list_audit(limit: int = 50, session: Session = Depends(get_session), actor=Depends(require_permission("audit:view"))):
         limit = max(1, min(int(limit), 200))
-        events = session.scalars(select(AuditEvent).order_by(AuditEvent.id.desc()).limit(limit)).all()
+        events = session.scalars(
+            select(AuditEvent)
+            .where(AuditEvent.workspace_id == actor["workspace_id"])
+            .order_by(AuditEvent.id.desc())
+            .limit(limit)
+        ).all()
         return {"events": [_audit_public(event) for event in events]}
 
     @app.get("/api/v1/tokens")
@@ -286,9 +364,22 @@ def register_user_routes(app: FastAPI) -> None:
             rank = {"viewer": 1, "operator": 2, "admin": 3}
             if rank.get(payload.role_override, 0) > rank.get(actor.get("role"), 0):
                 raise HTTPException(status_code=403, detail="Token role cannot exceed your role.")
+        token_workspace_id = None if payload.all_workspaces else (payload.workspace_id if payload.workspace_id is not None else actor.get("workspace_id"))
+        if token_workspace_id is not None:
+            workspace = session.get(Workspace, token_workspace_id)
+            if workspace is None or workspace.archived_at is not None:
+                raise HTTPException(status_code=404, detail="Workspace not found.")
+            member = session.get(WorkspaceMember, (workspace.id, actor["uid"]))
+            if member is None:
+                raise HTTPException(status_code=403, detail="You do not have access to that workspace.")
+            if payload.role_override:
+                rank = {"viewer": 1, "operator": 2, "admin": 3}
+                if rank.get(payload.role_override, 0) > rank.get(member.role, 0):
+                    raise HTTPException(status_code=403, detail="Token role cannot exceed your role in that workspace.")
         raw, token_hash, prefix = new_api_token()
         token = ApiToken(
             user_id=actor["uid"],
+            workspace_id=token_workspace_id,
             label=(payload.label or "Agent token").strip()[:100],
             token_hash=token_hash,
             prefix=prefix,
@@ -311,7 +402,7 @@ def register_user_routes(app: FastAPI) -> None:
         token = session.get(ApiToken, token_id)
         if token is None:
             raise HTTPException(status_code=404, detail="Token not found.")
-        if not actor.get("internal") and actor.get("uid") != token.user_id and actor.get("role") != "admin":
+        if not actor.get("internal") and actor.get("uid") != token.user_id and actor.get("instance_role") != "admin":
             raise HTTPException(status_code=403, detail="You can only revoke your own tokens.")
         token.revoked_at = token.revoked_at or utcnow()
         record_audit(session, actor, "token.revoke", "api_token", token.id, {"label": token.label})

@@ -18,6 +18,7 @@ from wraith_core.models import (
     utcnow,
 )
 from wraith_api.deps import get_session, record_audit, require_permission
+from wraith_core.workspaces import scoped_get
 from wraith_api.presenters import iso, next_revision, source_out
 from wraith_api.schemas import SourceIn, SourcePatch
 from wraith_api.validation import validate_recipe, validate_source_fields
@@ -27,8 +28,8 @@ SAMPLE_ITEMS_LIMIT = 50
 
 def register_source_routes(app: FastAPI) -> None:
     @app.get("/api/v1/sources")
-    def list_sources(session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
-        sources = session.scalars(select(Source).order_by(Source.name)).all()
+    def list_sources(session: Session = Depends(get_session), actor=Depends(require_permission("workspace:read"))):
+        sources = session.scalars(select(Source).where(Source.workspace_id == actor["workspace_id"]).order_by(Source.name)).all()
         return {"sources": [source_out(source) for source in sources]}
 
     @app.post("/api/v1/sources", status_code=201)
@@ -40,9 +41,10 @@ def register_source_routes(app: FastAPI) -> None:
         validate_recipe(payload.recipe)
         selector = (payload.proxy_selector or "").strip()
         validate_source_fields(payload.name, payload.base_url, payload.engine, payload.interval_minutes, payload.egress_mode, selector)
-        if session.scalar(select(Source).where(Source.name == payload.name)):
+        if session.scalar(select(Source).where(Source.name == payload.name.strip(), Source.workspace_id == actor["workspace_id"])):
             raise HTTPException(status_code=409, detail="A source with that name already exists.")
         source = Source(
+            workspace_id=actor["workspace_id"],
             name=payload.name.strip(),
             owner_id=actor.get("uid") if isinstance(actor.get("uid"), int) else None,
             base_url=payload.base_url.strip(),
@@ -60,6 +62,7 @@ def register_source_routes(app: FastAPI) -> None:
         session.flush()
         session.add(
             SourceRevision(
+                workspace_id=actor["workspace_id"],
                 source_id=source.id,
                 revision=1,
                 recipe_yaml=payload.recipe,
@@ -73,18 +76,18 @@ def register_source_routes(app: FastAPI) -> None:
         return {"source": source_out(source)}
 
     @app.get("/api/v1/sources/{source_id}")
-    def get_source(source_id: int, session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
-        source = session.get(Source, source_id)
+    def get_source(source_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("workspace:read"))):
+        source = scoped_get(session, Source, source_id, actor["workspace_id"])
         if source is None:
             raise HTTPException(status_code=404, detail="Source not found.")
         revisions = session.scalars(
             select(SourceRevision)
-            .where(SourceRevision.source_id == source_id)
+            .where(SourceRevision.source_id == source_id, SourceRevision.workspace_id == actor["workspace_id"])
             .order_by(SourceRevision.revision.desc())
         ).all()
         snapshot = session.scalars(
             select(SampleSnapshot)
-            .where(SampleSnapshot.source_id == source_id)
+            .where(SampleSnapshot.source_id == source_id, SampleSnapshot.workspace_id == actor["workspace_id"])
             .order_by(SampleSnapshot.id.desc())
             .limit(1)
         ).first()
@@ -118,7 +121,7 @@ def register_source_routes(app: FastAPI) -> None:
         session: Session = Depends(get_session),
         actor=Depends(require_permission("sources:write", csrf=True)),
     ):
-        source = session.get(Source, source_id)
+        source = scoped_get(session, Source, source_id, actor["workspace_id"])
         if source is None:
             raise HTTPException(status_code=404, detail="Source not found.")
         name = payload.name if payload.name is not None else source.name
@@ -136,7 +139,7 @@ def register_source_routes(app: FastAPI) -> None:
         validate_source_fields(name, base_url, engine, interval, egress_mode, proxy_selector)
         if payload.recipe is not None:
             validate_recipe(recipe)
-        clash = session.scalar(select(Source).where(Source.name == name, Source.id != source_id))
+        clash = session.scalar(select(Source).where(Source.name == name.strip(), Source.workspace_id == actor["workspace_id"], Source.id != source_id))
         if clash:
             raise HTTPException(status_code=409, detail="A source with that name already exists.")
         recipe_changed = recipe != source.recipe_yaml
@@ -157,6 +160,7 @@ def register_source_routes(app: FastAPI) -> None:
             revision = next_revision(session, SourceRevision, SourceRevision.source_id, source_id)
             session.add(
                 SourceRevision(
+                    workspace_id=actor["workspace_id"],
                     source_id=source_id,
                     revision=revision,
                     recipe_yaml=recipe,
@@ -171,7 +175,7 @@ def register_source_routes(app: FastAPI) -> None:
 
     @app.delete("/api/v1/sources/{source_id}")
     def delete_source(source_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("sources:write", csrf=True))):
-        source = session.get(Source, source_id)
+        source = scoped_get(session, Source, source_id, actor["workspace_id"])
         if source is None:
             raise HTTPException(status_code=404, detail="Source not found.")
         record_audit(session, actor, "source.delete", "source", source.id, {"name": source.name})
@@ -187,11 +191,12 @@ def register_source_routes(app: FastAPI) -> None:
         actor=Depends(require_permission("sources:write", csrf=True)),
     ):
         """Internal/operator helper to store a sample snapshot for previews."""
-        source = session.get(Source, source_id)
+        source = scoped_get(session, Source, source_id, actor["workspace_id"])
         if source is None:
             raise HTTPException(status_code=404, detail="Source not found.")
         items = payload.get("items") or []
         snapshot = SampleSnapshot(
+            workspace_id=actor["workspace_id"],
             source_id=source_id,
             url=str(payload.get("url") or source.base_url),
             items=items,
@@ -212,7 +217,7 @@ def register_source_routes(app: FastAPI) -> None:
     ):
         from wraith_worker.executor import execute_source
 
-        source = session.get(Source, source_id)
+        source = scoped_get(session, Source, source_id, actor["workspace_id"])
         if source is None:
             raise HTTPException(status_code=404, detail="Source not found.")
         run = execute_source(session, source_id, sample=True)
@@ -221,7 +226,7 @@ def register_source_routes(app: FastAPI) -> None:
         record_audit(session, actor, "source.sample_refresh", "source", source_id, {"run_id": run.id})
         snapshot = session.scalars(
             select(SampleSnapshot)
-            .where(SampleSnapshot.source_id == source_id)
+            .where(SampleSnapshot.source_id == source_id, SampleSnapshot.workspace_id == actor["workspace_id"])
             .order_by(SampleSnapshot.id.desc())
             .limit(1)
         ).first()
@@ -235,10 +240,10 @@ def register_source_routes(app: FastAPI) -> None:
         }
 
     @app.post("/api/v1/sources/{source_id}/egress/check")
-    def check_source_egress(source_id: int, session: Session = Depends(get_session), _=Depends(require_permission("workspace:read"))):
+    def check_source_egress(source_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("workspace:read"))):
         from wraith_worker.egress_resolver import resolve_egress_mode
 
-        source = session.get(Source, source_id)
+        source = scoped_get(session, Source, source_id, actor["workspace_id"])
         if source is None:
             raise HTTPException(status_code=404, detail="Source not found.")
         mode = getattr(source, "egress_mode", None) or "tor"
@@ -263,9 +268,10 @@ def register_source_routes(app: FastAPI) -> None:
 
     @app.post("/api/v1/sources/{source_id}/run", status_code=202)
     def trigger_source(source_id: int, session: Session = Depends(get_session), actor=Depends(require_permission("sources:write", csrf=True))):
-        if session.get(Source, source_id) is None:
+        if scoped_get(session, Source, source_id, actor["workspace_id"]) is None:
             raise HTTPException(status_code=404, detail="Source not found.")
         event = OutboxEvent(
+            workspace_id=actor["workspace_id"],
             topic="run.source",
             payload={"source_id": source_id, "idempotency_key": f"source:{source_id}:{secrets.token_hex(8)}"},
         )

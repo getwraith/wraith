@@ -22,6 +22,7 @@ def iso(value: Optional[datetime.datetime]) -> Optional[str]:
 def source_out(source: Source) -> Dict[str, Any]:
     return {
         "id": source.id,
+        "workspace_id": getattr(source, "workspace_id", 1),
         "name": source.name,
         "owner_id": getattr(source, "owner_id", None),
         "base_url": source.base_url,
@@ -45,6 +46,7 @@ def job_out(job: Job, session: Session) -> Dict[str, Any]:
     ).first()
     return {
         "id": job.id,
+        "workspace_id": getattr(job, "workspace_id", 1),
         "name": job.name,
         "owner_id": getattr(job, "owner_id", None),
         "description": job.description,
@@ -79,6 +81,7 @@ def run_out(run: Optional[Run], session: Session, *, include_results: bool = Fal
     ]
     return {
         "id": run.id,
+        "workspace_id": getattr(run, "workspace_id", 1),
         "kind": run.kind,
         "source_id": run.source_id,
         "job_id": run.job_id,

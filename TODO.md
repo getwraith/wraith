@@ -1,82 +1,122 @@
 # Wraith roadmap
 
-## Multi-workspace content structure
+Status: the multi-workspace, offboarding, delivery and operations items below
+are implemented; optional follow-ups remain at the bottom.
 
-Today Wraith runs as one shared workspace per instance, with per-user ownership
-on sources, jobs/workflows and channels. The next structural step is to let a
-team create and switch between multiple workspaces inside one deployment, where
-each workspace contains its own sources, jobs, runs, items, channels, invites,
-tokens/scopes and delivery log.
+## Multi-workspace content structure — done
 
-### Data model
+- [x] `workspace` is a first-class table with `id`, `name`, `slug`, `owner_id`,
+  `created_at`, `updated_at` and `archived_at`; a default workspace
+  (`id=1`, slug `default`) is created/backfilled for existing deployments.
+- [x] `workspace_id` (non-null FK, indexed) was added to `sources`,
+  `source_revisions`, `sample_snapshots`, `items`, `runs`, `run_sources`,
+  `jobs`, `job_revisions`, `job_sources`, `job_channels`, `channels`,
+  `deliveries`, `outbox_events`, `audit_events`, `user_invites`,
+  `oauth_clients` and `oauth_codes`. `delivery_batches` and
+  `workspace_members` were added.
+- [x] `workspace_members` (`workspace_id`, `user_id`, `role`, `permissions`,
+  `created_at`) allows different RBAC roles per workspace.
+- [x] `api_tokens.workspace_id` scopes a personal/OAuth token to one workspace
+  (`NULL` means all workspaces the owner can access, exposed as
+  `all_workspaces` in the token API).
+- [x] Alembic migration `a7b8c9d0e1f2` creates/backfills the default workspace,
+  backfills `workspace_id`, memberships and unique-per-workspace names, then
+  makes the columns non-null. `compose.quickstart` deployments remain
+  single-workspace by default.
 
-- Promote `workspace` to a first-class table with `id`, `name`, `slug`, `owner_id`,
-  `created_at`, `updated_at`, `archived_at`.
-- Add `workspace_id` (non-null FK, indexed) to:
-  - `sources`, `source_revisions`, `sample_snapshots`
-  - `items`, `runs`, `run_sources`
-  - `jobs`, `job_revisions`, `job_sources`, `job_channels`
-  - `channels`, `deliveries`, `outbox_events`
-  - `audit_events`, `user_invites`, `oauth_clients`, `oauth_codes`
-- Add a `workspace_members` join table (`workspace_id`, `user_id`, `role`,
-  `permissions`, `created_at`) so a user can have different RBAC roles in
-  different workspaces.
-- Scope `api_tokens` to a workspace (or allow a token to be limited to one
-  workspace / all accessible workspaces).
-- Migration: create a default workspace, backfill every existing row to it,
-  backfill membership from the existing users table, then make `workspace_id`
-  non-null. Keep the default workspace for single-workspace deployments.
+### Authorization and isolation — done
 
-### Authorization and isolation
+- [x] Active workspace resolution from `/api/v1/workspaces/<id|slug>/<resource>`
+  paths, `X-Wraith-Workspace` header, `?workspace_id=`/`?workspace=` query,
+  workspace-scoped tokens, and `/w/<id|slug>/...` web routes (cookie redirect).
+- [x] Every workspace-owned query and mutation is scoped; cross-workspace IDs
+  return 404 and non-members receive 403. RBAC uses membership
+  role/permissions per workspace.
+- [x] Delegated workspace admins manage members, invites and roles through
+  `/api/v1/workspaces/{id}/members` and workspace-scoped invite calls without
+  instance-admin rights. Instance-only operations (`/api/v1/users` mutations,
+  permanent workspace deletion, OIDC env config, proxy pool policy) remain
+  instance-admin only.
 
-- Resolve the active workspace for every authenticated request (`/w/:id` web
-  routes, API header/path or token-selected workspace, MCP context/tool
-  argument).
-- Enforce workspace scoping in every query and in RBAC permission checks;
-  never rely on UI filtering alone.
-- Delegated workspace admins can manage members/invites/SSO mappings for their
-  workspace without being instance-wide admins.
-- Keep instance-level operations (OIDC provider env config, proxy pool policy,
-  global settings, instance owner) separate from workspace-level operations.
+### API, MCP and UI — done
 
-### API, MCP and UI
+- [x] Workspace CRUD, archive/restore/permanent delete, membership APIs and
+  SMTP-free workspace settings; `/settings/workspaces` UI and app-shell
+  workspace switcher.
+- [x] `workspace_id` in API payloads (`sources`, `jobs`, `runs`, `items`,
+  `channels`, `deliveries`, `audit`, tokens) and workspace context in
+  `wraith_overview`. Every MCP tool accepts an optional `workspace` (id/slug)
+  argument; workspace-scoped OAuth tokens are enforced and OAuth consent asks
+  which workspace to bind the token to.
+- [x] Source, job and channel names are unique per workspace.
+- [x] Delivery log, audit log, MCP tokens, invites and OAuth tokens are scoped
+  per workspace.
+- [x] Tests cover cross-workspace denial, membership role matrix, token
+  scoping, workspace archival/deletion and audit isolation
+  (`services/api/tests/test_multiworkspace.py`).
 
-- Workspace CRUD and membership APIs; workspace switcher in the app shell;
-  `/settings/workspaces`; workspace-scoped Settings pages.
-- Include `workspace_id` in API payloads and `workspace` context in MCP
-  responses; add workspace selection to `wraith_overview`/tools and OAuth
-  consent.
-- Make job/source/channel name uniqueness per workspace rather than global.
-- Scope delivery log, audit log, MCP tokens, invites, and OAuth tokens per
-  workspace.
-- Add tests for cross-workspace access denial, membership role matrix, workspace
-  deletion/archival, and MCP token scoping.
+## Ownership and offboarding follow-ups — done
 
-## Ownership and offboarding follow-ups
+- [x] Admin offboarding flow with a target-user picker in Settings; handover
+  supports any active target user, plus a `deprovision` action.
+- [x] Owned-resource counts per user (`GET /api/v1/users/{id}/resources`) and an
+  orphaned-resource view (`GET /api/v1/users/orphans`, Settings panel).
+- [x] OIDC lifecycle-driven deprovisioning via `OIDC_ACTIVE_CLAIM`: an inactive
+  claim disables the user, removes memberships and hands resources/ownership
+  to workspace owners/admins; also available via the deprovision endpoint.
+- [x] Native SCIM 2.0 Users endpoint (`/scim/v2/Users`, `WRAITH_SCIM_TOKEN`)
+  supports list/filter, create, PATCH/PUT `active: false` and DELETE
+  offboarding with the same ownership-handover behaviour.
+- [x] Tests verify handover/deletion keeps historical runs/results intact when
+  owned sources are referenced by jobs/channels
+  (`services/api/tests/test_channels_enhancements.py`).
 
-- Add an admin offboarding flow with a target user picker (transfer to another
-  workspace admin/member rather than only “to me”/acting admin).
-- Show owned-resource counts and an orphaned-resource view for disabled users.
-- Consider scheduled/SCIM-driven offboarding: on IdP deprovision, disable user
-  and queue ownership handover to the workspace owner.
-- Audit and test deleting users who own sources referenced by jobs/channels and
-  ensure historical runs/results remain intact after handover.
-- Consider per-resource transfer/duplicate actions from Sources, Jobs and
-  Delivery detail pages once workspaces are separate.
+## Channel and delivery enhancements — done
 
-## Channel and delivery enhancements
+- [x] Email/SMTP channels were explicitly rejected: Wraith delivers only to
+  HTTP(S) API-like channels (signed generic webhooks, Slack, Discord).
+- [x] Custom webhook headers (validated, encrypted at rest, name-only listing)
+  and sandboxed Jinja body templates.
+- [x] Digest UTC windows, digest batching windows (coalesced pending batches
+  released by the orchestrator) and per-channel per-minute rate limits with
+  snooze/deferral.
+- [x] Signing-secret rotation overlap window with dual-key verification
+  (`X-Wraith-Signature-Previous`, `verify_webhook_signature` accepts the
+  current and previous key), optional secret expiry, and automatic
+  secret-expiry audit reminders within seven days.
+- [x] Delivery log search, status/date-range filters and CSV/JSON export
+  (`GET /api/v1/deliveries`, `/api/v1/deliveries/export`).
+- [x] Tests cover headers/templates, batching, rate limits, digest windows,
+  dual-key rotation, secret reminders and delivery exports.
 
-- Optional email channel (SMTP) with per-workspace sender configuration.
-- Custom webhook headers/templates with explicit secrets management.
-- Delivery digest schedules/batching windows and per-channel rate limits.
-- Receiver signature rotation overlap window (dual-key verification) and
-  automatic secret-expiry reminders.
-- Delivery search/filter by date range and export of delivery logs.
+## Operations and releases — done
 
-## Operations and releases
+- [x] Pinned release bundle: `compose.release.yaml` requires `WRAITH_VERSION`,
+  `.env.release.example`, Helm chart in `deploy/helm/wraith`, and
+  [UPGRADE.md](UPGRADE.md).
+- [x] Workspace backup/restore helpers: `scripts/backup_workspace.py` and
+  `scripts/restore_workspace.py` (ID-remapping JSON backup/restore, tested
+  against SQLite).
+- [x] Playwright browser E2E specs for first-run setup, invite acceptance, SSO
+  bootstrap entry and workspace switching (`services/web/e2e/`). They require
+  a running stack and a browser; see `services/web/e2e/README.md`.
 
-- Add a Helm chart / compose release bundle with pinned image versions and an
-  upgrade guide.
-- Add workspace backup/restore helper scripts.
-- Add browser-level E2E tests for first-run setup, invites, SSO bootstrap and
-  workspace switching once multi-workspace lands.
+## Product vision guardrails — done
+
+- [x] Removed AI enrichment from workflows: `type: ai` is rejected, delivery
+  payloads no longer include `summary`/`category`/`tags`/`relevant`, and the
+  web UI/docs describe Wraith as collection-only; enrichment belongs in the
+  user's downstream tools after delivery/export.
+
+## Per-resource actions — done
+
+- [x] Duplicate and workspace-transfer APIs for sources, jobs and channels
+  (`/duplicate`, `/transfer`), with target-workspace permission checks,
+  conflict handling, job-dependency cloning, audit events on both workspaces
+  and `ResourceActions` UI controls on Source, Job and Delivery pages.
+
+## Remaining operational note
+
+- [ ] Execute the Playwright specs in `services/web/e2e/` on a machine with a
+  browser and a running stack; specs are authored but were not run in the
+  browser-less build environment.

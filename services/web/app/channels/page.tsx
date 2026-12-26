@@ -5,6 +5,7 @@ import { formatDateTime } from "@/lib/format";
 import { Check, Copy, KeyRound, Pencil, Plus, RotateCw, ShieldCheck, Trash2, X } from "lucide-react";
 import { useMinLoading } from "@/lib/useMinLoading";
 import { EmptyState, SkeletonTable } from "@/components/State";
+import { ResourceActions } from "@/components/ResourceActions";
 
 type Channel = {
   id: number;
@@ -22,6 +23,17 @@ type Channel = {
   last_test_at?: string | null;
   last_test_ok?: boolean | null;
   job_count?: number;
+  header_names?: string[];
+  template?: string;
+  digest_window_start?: number | null;
+  digest_window_end?: number | null;
+  batch_window_minutes?: number;
+  rate_limit_per_minute?: number;
+  signing_secret_expires_at?: string | null;
+  previous_secret_expires_at?: string | null;
+  has_previous_signing_secret?: boolean;
+  secret_expiring_soon?: boolean;
+  secret_expired?: boolean;
 };
 
 type Delivery = {
@@ -95,6 +107,9 @@ export default function ChannelsPage() {
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [deliveryFilter, setDeliveryFilter] = useState("all");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [deliveryQuery, setDeliveryQuery] = useState("");
 
   const [editingId, setEditingId] = useState<number | null>(null);
   const [name, setName] = useState("");
@@ -102,6 +117,12 @@ export default function ChannelsPage() {
   const [type, setType] = useState("webhook");
   const [mode, setMode] = useState("digest");
   const [enabled, setEnabled] = useState(true);
+  const [headersText, setHeadersText] = useState("");
+  const [template, setTemplate] = useState("");
+  const [digestStart, setDigestStart] = useState("");
+  const [digestEnd, setDigestEnd] = useState("");
+  const [batchMinutes, setBatchMinutes] = useState("0");
+  const [rateLimit, setRateLimit] = useState("0");
   const [secretReveal, setSecretReveal] = useState<{ name: string; secret: string; label: string } | null>(null);
 
   const load = async () => {
@@ -118,10 +139,28 @@ export default function ChannelsPage() {
 
   useEffect(() => { load(); }, []);
   const showLoading = useMinLoading(loading);
-  const filteredDeliveries = useMemo(
-    () => deliveries.filter((delivery) => deliveryFilter === "all" || delivery.status === deliveryFilter),
-    [deliveries, deliveryFilter]
-  );
+  const filteredDeliveries = useMemo(() => {
+    const needle = deliveryQuery.trim().toLowerCase();
+    return deliveries.filter((delivery) => {
+      if (deliveryFilter !== "all" && delivery.status !== deliveryFilter) return false;
+      const created = (delivery.created_at || "").slice(0, 10);
+      if (dateFrom && created && created < dateFrom) return false;
+      if (dateTo && created && created > dateTo) return false;
+      if (needle) {
+        const haystack = `${delivery.channel_name || ""} ${delivery.job_name || ""} ${delivery.status} ${delivery.error || ""}`.toLowerCase();
+        if (!haystack.includes(needle)) return false;
+      }
+      return true;
+    });
+  }, [deliveries, deliveryFilter, dateFrom, dateTo, deliveryQuery]);
+  const exportQuery = useMemo(() => {
+    const params = new URLSearchParams({ format: "csv", limit: "5000" });
+    if (deliveryFilter !== "all") params.set("status", deliveryFilter);
+    if (dateFrom) params.set("date_from", dateFrom);
+    if (dateTo) params.set("date_to", dateTo);
+    if (deliveryQuery.trim()) params.set("q", deliveryQuery.trim());
+    return params.toString();
+  }, [deliveryFilter, dateFrom, dateTo, deliveryQuery]);
   const unhealthy = channels.filter((channel) => channel.last_status === "error").length;
   const active = channels.filter((channel) => channel.enabled).length;
 
@@ -132,6 +171,12 @@ export default function ChannelsPage() {
     setType("webhook");
     setMode("digest");
     setEnabled(true);
+    setHeadersText("");
+    setTemplate("");
+    setDigestStart("");
+    setDigestEnd("");
+    setBatchMinutes("0");
+    setRateLimit("0");
     setError("");
   };
 
@@ -142,6 +187,12 @@ export default function ChannelsPage() {
     setType(channel.type);
     setMode(channel.mode);
     setEnabled(channel.enabled);
+    setHeadersText("");
+    setTemplate(channel.template || "");
+    setDigestStart(channel.digest_window_start != null ? String(channel.digest_window_start) : "");
+    setDigestEnd(channel.digest_window_end != null ? String(channel.digest_window_end) : "");
+    setBatchMinutes(String(channel.batch_window_minutes || 0));
+    setRateLimit(String(channel.rate_limit_per_minute || 0));
     setStatus("");
     setError("");
   };
@@ -166,7 +217,23 @@ export default function ChannelsPage() {
     setError("");
     setStatus("");
     try {
-      const payload: any = { name, type, mode, enabled };
+      const customHeaders: Record<string, string> = {};
+      for (const line of headersText.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const sep = trimmed.indexOf(":");
+        if (sep < 1) throw new Error("Custom headers use one Name: value pair per line.");
+        customHeaders[trimmed.slice(0, sep).trim()] = trimmed.slice(sep + 1).trim();
+      }
+      const payload: any = {
+        name, type, mode, enabled,
+        batch_window_minutes: Number(batchMinutes || 0),
+        rate_limit_per_minute: Number(rateLimit || 0),
+        digest_window_start: digestStart === "" ? null : Number(digestStart),
+        digest_window_end: digestEnd === "" ? null : Number(digestEnd),
+      };
+      if (Object.keys(customHeaders).length > 0 || editingId === null) payload.headers = customHeaders;
+      if (template.trim() || editingId === null) payload.template = template.trim() || null;
       if (url.trim() || editingId === null) payload.url = url.trim();
       const response = editingId === null
         ? await api<any>("/api/v1/channels", { method: "POST", body: JSON.stringify(payload) })
@@ -229,7 +296,17 @@ export default function ChannelsPage() {
                       <div className="channel-meta small muted">
                         {channel.job_count ? `${channel.job_count} job${channel.job_count === 1 ? "" : "s"}` : "Not attached to a job"}
                         {channel.type === "webhook" && channel.has_signing_secret ? " · signed with X-Wraith-Signature" : ""}
+                        {channel.secret_expired ? " · signing secret expired" : channel.secret_expiring_soon ? ` · signing secret expires ${formatDateTime(channel.signing_secret_expires_at)}` : ""}
+                        {channel.has_previous_signing_secret ? ` · previous key accepted until ${formatDateTime(channel.previous_secret_expires_at)}` : ""}
                       </div>
+                      {(channel.batch_window_minutes || channel.rate_limit_per_minute || channel.digest_window_start != null) && (
+                        <div className="channel-meta small muted">
+                          {channel.batch_window_minutes ? `batch ${channel.batch_window_minutes} min` : ""}
+                          {channel.rate_limit_per_minute ? ` · rate limit ${channel.rate_limit_per_minute}/min` : ""}
+                          {channel.digest_window_start != null && channel.digest_window_end != null ? ` · window ${channel.digest_window_start}–${channel.digest_window_end} UTC min` : ""}
+                          {channel.header_names?.length ? ` · headers: ${channel.header_names.join(", ")}` : ""}
+                        </div>
+                      )}
                       <div className="channel-health small">
                         {channel.last_status ? (
                           <span>Last delivery: {statusBadge(channel.last_status)} <span className="muted">{formatDateTime(channel.last_delivery_at)}</span></span>
@@ -243,6 +320,7 @@ export default function ChannelsPage() {
                       </div>
                     </div>
                     <div className="channel-actions">
+                      <ResourceActions kind="channels" id={channel.id} name={channel.name} onChanged={load} />
                       <button className="btn btn-small" disabled={busy} onClick={() => run(async () => {
                         const result = await api<any>(`/api/v1/channels/${channel.id}/test`, { method: "POST" });
                         if (!result.ok) throw new Error(result.error || `Test failed with HTTP ${result.http_status || "error"}.`);
@@ -272,6 +350,7 @@ export default function ChannelsPage() {
             <div className="panel-head">
               <h2>Delivery log</h2>
               <div className="delivery-log-tools">
+                <input aria-label="Search deliveries" type="search" placeholder="Search channel, job, error…" value={deliveryQuery} onChange={(e) => setDeliveryQuery(e.target.value)} />
                 <select aria-label="Filter delivery status" value={deliveryFilter} onChange={(e) => setDeliveryFilter(e.target.value)}>
                   <option value="all">All statuses</option>
                   <option value="ok">Delivered</option>
@@ -279,6 +358,9 @@ export default function ChannelsPage() {
                   <option value="pending">Pending</option>
                   <option value="skipped">Skipped</option>
                 </select>
+                <input aria-label="From date" type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+                <input aria-label="To date" type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+                <a className="btn btn-small" href={`/api/v1/deliveries/export?${exportQuery}`}>Export CSV</a>
                 <span className="panel-note">{filteredDeliveries.length} shown</span>
               </div>
             </div>
@@ -343,6 +425,22 @@ export default function ChannelsPage() {
                 </select>
                 <span className="field-hint">{MODE_COPY[mode]}</span>
               </label>
+              <label>Custom headers (optional, one <code>Name: value</code> per line)
+                <textarea rows={2} value={headersText} onChange={(e) => setHeadersText(e.target.value)} placeholder={"X-Team: research\nAuthorization: Bearer …" + (editingId !== null && "" ? "" : "")} spellCheck={false} />
+                <span className="field-hint">Encrypted at rest and never returned in clear text.{editingId !== null ? " Leave blank to keep saved headers." : ""}</span>
+              </label>
+              <label>Webhook body template (optional Jinja)
+                <textarea rows={3} value={template} onChange={(e) => setTemplate(e.target.value)} placeholder={'{"event": "{{ event }}", "items": {{ items | tojson }}}'} spellCheck={false} />
+                <span className="field-hint">Rendered in a sandbox with the event payload. Leave blank for the default JSON payload.</span>
+              </label>
+              <div className="row" style={{ gap: ".6rem", flexWrap: "wrap" }}>
+                <label>Digest window start (UTC min)<input type="number" min={0} max={1439} value={digestStart} onChange={(e) => setDigestStart(e.target.value)} placeholder="e.g. 540" /></label>
+                <label>Digest window end (UTC min)<input type="number" min={0} max={1439} value={digestEnd} onChange={(e) => setDigestEnd(e.target.value)} placeholder="e.g. 1020" /></label>
+              </div>
+              <div className="row" style={{ gap: ".6rem", flexWrap: "wrap" }}>
+                <label>Batch window (minutes)<input type="number" min={0} max={1440} value={batchMinutes} onChange={(e) => setBatchMinutes(e.target.value)} /></label>
+                <label>Rate limit (per minute)<input type="number" min={0} max={10000} value={rateLimit} onChange={(e) => setRateLimit(e.target.value)} /></label>
+              </div>
               <label className="checkbox-row"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /><span>Enabled</span></label>
               <button className="btn primary" disabled={busy || !name.trim() || (editingId === null && !url.trim())}><Plus size={14} strokeWidth={2} aria-hidden="true" />{busy ? "Saving…" : editingId === null ? "Add channel" : "Save changes"}</button>
             </form>

@@ -1,7 +1,7 @@
 name: wraith
 services:
   postgres:
-    image: ghcr.io/getwraith/wraith-postgres:${WRAITH_VERSION:-latest}
+    image: ghcr.io/getwraith/wraith-postgres:${WRAITH_VERSION:?Set WRAITH_VERSION to a pinned release such as 0.5.0}
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-wraith}
@@ -33,9 +33,9 @@ services:
       start_period: 20s
     networks:
     - wraith
-    image: ghcr.io/getwraith/wraith-tor:${WRAITH_VERSION:-latest}
+    image: ghcr.io/getwraith/wraith-tor:${WRAITH_VERSION:?Set WRAITH_VERSION to a pinned release such as 0.5.0}
   api:
-    image: ghcr.io/getwraith/wraith-api:${WRAITH_VERSION:-latest}
+    image: ghcr.io/getwraith/wraith-api:${WRAITH_VERSION:?Set WRAITH_VERSION to a pinned release such as 0.5.0}
     restart: unless-stopped
     depends_on:
       postgres:
@@ -79,6 +79,8 @@ services:
       OIDC_ALLOWED_EMAIL_DOMAINS: ${OIDC_ALLOWED_EMAIL_DOMAINS:-}
       OIDC_AUTO_PROVISION: ${OIDC_AUTO_PROVISION:-1}
       OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
+      OIDC_ACTIVE_CLAIM: ${OIDC_ACTIVE_CLAIM:-}
+      WRAITH_SCIM_TOKEN: ${WRAITH_SCIM_TOKEN:-}
     volumes:
     - wraith-data:/app/data
     healthcheck:
@@ -91,7 +93,7 @@ services:
     networks:
     - wraith
   mcp:
-    image: ghcr.io/getwraith/wraith-mcp:${WRAITH_VERSION:-latest}
+    image: ghcr.io/getwraith/wraith-mcp:${WRAITH_VERSION:?Set WRAITH_VERSION to a pinned release such as 0.5.0}
     restart: unless-stopped
     depends_on:
       api:
@@ -117,7 +119,7 @@ services:
     networks:
     - wraith
   orchestrator:
-    image: ghcr.io/getwraith/wraith-orchestrator:${WRAITH_VERSION:-latest}
+    image: ghcr.io/getwraith/wraith-orchestrator:${WRAITH_VERSION:?Set WRAITH_VERSION to a pinned release such as 0.5.0}
     restart: unless-stopped
     depends_on:
       postgres:
@@ -141,7 +143,7 @@ services:
     networks:
     - wraith
   web:
-    image: ghcr.io/getwraith/wraith-web:${WRAITH_VERSION:-latest}
+    image: ghcr.io/getwraith/wraith-web:${WRAITH_VERSION:?Set WRAITH_VERSION to a pinned release such as 0.5.0}
     restart: unless-stopped
     depends_on:
       api:
@@ -167,7 +169,7 @@ services:
     networks:
     - wraith
   caddy:
-    image: ghcr.io/getwraith/wraith-caddy:${WRAITH_VERSION:-latest}
+    image: ghcr.io/getwraith/wraith-caddy:${WRAITH_VERSION:?Set WRAITH_VERSION to a pinned release such as 0.5.0}
     profiles:
     - tls
     restart: unless-stopped

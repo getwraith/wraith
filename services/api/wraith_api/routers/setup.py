@@ -27,7 +27,8 @@ from wraith_core.setup import (
     verify_setup_token,
     workspace_name,
 )
-from wraith_core.models import User, UserInvite, utcnow
+from wraith_core.models import User, UserInvite, Workspace, WorkspaceMember, utcnow
+from wraith_core.workspaces import ensure_membership, membership_permissions, scoped_get, sync_default_membership
 from wraith_api.deps import get_session, record_audit, require_permission, require_user
 from wraith_api.routers.auth import _set_session
 from wraith_api.schemas import InviteAcceptIn, InviteCreateIn, SetupIn
@@ -50,6 +51,7 @@ def _create_invite(
     role: str,
     expires_days: int = 7,
     created_by_id: Optional[int] = None,
+    workspace_id: int = 1,
 ) -> tuple[UserInvite, str]:
     try:
         clean_role = normalize_invite_role(role)
@@ -58,6 +60,7 @@ def _create_invite(
     clean_email_value = _clean_email(email)
     raw, token_hash = new_invite_token()
     invite = UserInvite(
+        workspace_id=workspace_id,
         token_hash=token_hash,
         email=clean_email_value,
         role=clean_role,
@@ -67,9 +70,11 @@ def _create_invite(
     )
     session.add(invite)
     session.flush()
+    audit_actor = dict(actor or {"user": "system", "uid": created_by_id})
+    audit_actor["workspace_id"] = workspace_id
     record_audit(
         session,
-        actor or {"user": "system", "uid": created_by_id},
+        audit_actor,
         "invite.create",
         "invite",
         invite.id,
@@ -133,6 +138,8 @@ def register_setup_routes(app: FastAPI) -> None:
         )
         session.add(user)
         session.flush()
+        workspace.owner_id = user.id
+        sync_default_membership(session, user)
         created_invites = []
         if len(payload.invites) > 20:
             raise HTTPException(status_code=400, detail="Create at most 20 invitations during setup.")
@@ -143,6 +150,7 @@ def register_setup_routes(app: FastAPI) -> None:
                 email=item.email,
                 role=item.role,
                 created_by_id=user.id,
+                workspace_id=workspace.id,
             )
             created_invites.append({**invite_public(invite), "token": raw_token, "url": invite_url(raw_token)})
         record_audit(
@@ -171,13 +179,16 @@ def register_setup_routes(app: FastAPI) -> None:
         if invite is None:
             raise HTTPException(status_code=404, detail="This invitation is invalid or has expired.")
         cfg = OIDCConfig.from_env()
+        invite_workspace = session.get(Workspace, invite.workspace_id) if invite.workspace_id else None
         return {
             "invite": {
                 "email": invite.email,
                 "role": invite.role,
+                "workspace_id": invite.workspace_id,
+                "workspace_name": invite_workspace.name if invite_workspace else None,
                 "expires_at": invite.expires_at.isoformat() if invite.expires_at else None,
             },
-            "workspace_name": workspace_name(session),
+            "workspace_name": invite_workspace.name if invite_workspace else workspace_name(session),
             "sso_enabled": cfg.enabled,
             "sso_button_label": cfg.button_label,
         }
@@ -209,13 +220,17 @@ def register_setup_routes(app: FastAPI) -> None:
         invite.used_at = utcnow()
         invite.accepted_by_id = user.id
         ensure_workspace(session, complete=True)
+        invite_workspace = session.get(Workspace, invite.workspace_id) if invite.workspace_id else None
+        if invite_workspace is None:
+            invite_workspace = ensure_workspace(session, complete=True)
+        ensure_membership(session, invite_workspace.id, user.id, role=invite.role)
         record_audit(
             session,
-            {"uid": user.id, "user": username},
+            {"uid": user.id, "user": username, "workspace_id": invite_workspace.id},
             "invite.accept",
             "invite",
             invite.id,
-            {"role": user.role, "method": "local"},
+            {"role": invite.role, "method": "local"},
         )
         session.commit()
         session.refresh(user)
@@ -223,14 +238,19 @@ def register_setup_routes(app: FastAPI) -> None:
         return {
             "ok": True,
             "user": user_public(user),
-            "role": user.role,
+            "role": invite.role,
             "csrf": csrf,
-            "workspace": {"name": workspace_name(session)},
+            "workspace": {"id": invite_workspace.id, "name": invite_workspace.name, "slug": invite_workspace.slug},
         }
 
     @app.get("/api/v1/invites")
-    def list_invites(session: Session = Depends(get_session), _=Depends(require_permission("users:manage"))):
-        invites = session.scalars(select(UserInvite).order_by(UserInvite.id.desc()).limit(100)).all()
+    def list_invites(session: Session = Depends(get_session), actor=Depends(require_permission("users:manage"))):
+        invites = session.scalars(
+            select(UserInvite)
+            .where(UserInvite.workspace_id == actor["workspace_id"])
+            .order_by(UserInvite.id.desc())
+            .limit(100)
+        ).all()
         user_ids = {invite.accepted_by_id for invite in invites if invite.accepted_by_id}
         users = {user.id: user.username for user in session.scalars(select(User).where(User.id.in_(user_ids))).all()} if user_ids else {}
         return {"invites": [invite_public(invite, accepted_by=users.get(invite.accepted_by_id)) for invite in invites]}
@@ -241,6 +261,16 @@ def register_setup_routes(app: FastAPI) -> None:
         session: Session = Depends(get_session),
         actor=Depends(require_permission("users:manage", csrf=True)),
     ):
+        target_workspace_id = actor["workspace_id"]
+        if payload.workspace_id is not None and payload.workspace_id != target_workspace_id:
+            workspace = session.get(Workspace, payload.workspace_id)
+            if workspace is None or workspace.archived_at is not None:
+                raise HTTPException(status_code=404, detail="Workspace not found.")
+            if not (actor.get("internal") and not actor.get("actor_authenticated")) and actor.get("instance_role") != "admin":
+                member = session.get(WorkspaceMember, (workspace.id, actor.get("uid"))) if isinstance(actor.get("uid"), int) else None
+                if member is None or "users:manage" not in membership_permissions(member):
+                    raise HTTPException(status_code=403, detail="Missing permission: users:manage.")
+            target_workspace_id = workspace.id
         invite, raw_token = _create_invite(
             session,
             actor=actor,
@@ -248,6 +278,7 @@ def register_setup_routes(app: FastAPI) -> None:
             role=payload.role,
             expires_days=payload.expires_days,
             created_by_id=actor.get("uid"),
+            workspace_id=target_workspace_id,
         )
         session.commit()
         session.refresh(invite)
@@ -263,7 +294,7 @@ def register_setup_routes(app: FastAPI) -> None:
         session: Session = Depends(get_session),
         actor=Depends(require_permission("users:manage", csrf=True)),
     ):
-        invite = session.get(UserInvite, invite_id)
+        invite = scoped_get(session, UserInvite, invite_id, actor["workspace_id"])
         if invite is None:
             raise HTTPException(status_code=404, detail="Invitation not found.")
         record_audit(session, actor, "invite.delete", "invite", invite.id, {"email": invite.email})
