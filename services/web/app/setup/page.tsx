@@ -1,21 +1,34 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api } from "@/lib/api";
+import Link from "next/link";
 import { Check, Copy, Plus, Trash2 } from "lucide-react";
+import { api } from "@/lib/api";
+import { docsHref } from "@/lib/docs";
 import { LogoLoader } from "@/components/State";
 
 type InviteRow = { email: string; role: string };
 type CreatedInvite = { id: number; email?: string | null; role: string; token: string; url: string };
 
-function CopyButton({ value }: { value: string }) {
-  const [copied, setCopied] = useState(false);
+function CopyButton({ value, label = "Copy link" }: { value: string; label?: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   return (
-    <button type="button" className="btn btn-small" onClick={async () => {
-      try { await navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 1400); } catch { setCopied(false); }
-    }}>
-      {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-      {copied ? "Copied" : "Copy link"}
+    <button
+      type="button"
+      className="btn btn-small copy-nowrap"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          setState("copied");
+          setTimeout(() => setState("idle"), 1600);
+        } catch {
+          setState("failed");
+          setTimeout(() => setState("idle"), 2400);
+        }
+      }}
+    >
+      {state === "copied" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+      {state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : label}
     </button>
   );
 }
@@ -34,7 +47,11 @@ export default function SetupPage() {
   const [setupToken, setSetupToken] = useState("");
   const [invites, setInvites] = useState<InviteRow[]>([]);
   const [createdInvites, setCreatedInvites] = useState<CreatedInvite[]>([]);
+  const [setupCsrf, setSetupCsrf] = useState("");
+  const [agentToken, setAgentToken] = useState("");
+  const [tokenBusy, setTokenBusy] = useState(false);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -49,18 +66,32 @@ export default function SetupPage() {
       .finally(() => setLoading(false));
   }, [router]);
 
+  useEffect(() => {
+    if (!createdInvites.length) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [createdInvites.length]);
+
   const goTeam = () => {
+    const next: Record<string, string> = {};
+    if (!workspaceName.trim()) next.workspace = "Workspace name is required.";
+    if (!username.trim()) next.username = "Username is required.";
+    if (password.length < 8) next.password = "Password must be at least 8 characters.";
+    if (password !== confirm) next.confirm = "Passwords do not match.";
+    if (status?.setup_token_required && !setupToken.trim()) next.setupToken = "Enter the setup token provided by your operator.";
+    setFieldErrors(next);
     setError("");
-    if (!workspaceName.trim()) { setError("Workspace name is required."); return; }
-    if (!username.trim()) { setError("Username is required."); return; }
-    if (password.length < 8) { setError("Password must be at least 8 characters."); return; }
-    if (password !== confirm) { setError("Passwords do not match."); return; }
-    if (status?.setup_token_required && !setupToken.trim()) { setError("Enter the setup token from your container configuration."); return; }
+    if (Object.keys(next).length) return;
     setStep(1);
   };
 
   const finish = async () => {
-    setBusy(true); setError("");
+    setBusy(true);
+    setError("");
     try {
       const rows = invites.filter((row) => row.email.trim() || row.role);
       const data = await api<any>("/api/v1/setup", {
@@ -76,12 +107,43 @@ export default function SetupPage() {
         }),
       });
       setCreatedInvites(data.invites || []);
+      setSetupCsrf(data.csrf || "");
       setStep(2);
     } catch (e) {
       setError(String(e));
     } finally {
       setBusy(false);
     }
+  };
+
+  const createAgentToken = async () => {
+    setTokenBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/v1/tokens", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": setupCsrf },
+        body: JSON.stringify({ label: "Initial agent token" }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data?.detail || "Could not create an agent token.");
+      setAgentToken(data.token || "");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setTokenBusy(false);
+    }
+  };
+
+  const confirmLeaveWithInvites = (): boolean => {
+    if (!createdInvites.length) return true;
+    return window.confirm("Your one-time invite links will not be shown again after you leave this page. Copy them now if you still need them. Continue?");
+  };
+
+  const openWorkspace = () => {
+    if (!confirmLeaveWithInvites()) return;
+    router.push("/");
   };
 
   if (loading) {
@@ -96,7 +158,7 @@ export default function SetupPage() {
     <div className="setup-page">
       <div className="setup-card">
         <div className="login-brand">
-          <img className="login-mark" src="/brand/logo-wraith.webp" alt="" width="62" height="62" />
+          <img className="login-mark" src="/brand/logo-wraith.webp" alt="" width={62} height={62} />
           <div>
             <h1 className="login-title">WRAITH</h1>
             <p className="login-kicker">First-time setup</p>
@@ -104,8 +166,8 @@ export default function SetupPage() {
         </div>
 
         <div className="setup-steps" aria-label="Setup progress">
-          {["Admin account", "Team & SSO", "Ready"].map((label, index) => (
-            <div key={label} className={`setup-step ${index === step ? "active" : index < step ? "done" : ""}`}>
+          {["Admin account", "Invite team", "Connect agent & finish"].map((label, index) => (
+            <div key={label} className={`setup-step ${index === step ? "active" : index < step ? "done" : ""}`} aria-current={index === step ? "step" : undefined}>
               <span>{index < step ? <Check size={13} strokeWidth={2.5} aria-hidden="true" /> : index + 1}</span>{label}
             </div>
           ))}
@@ -115,7 +177,7 @@ export default function SetupPage() {
 
         {step === 0 && (
           <>
-            <p className="muted small">Create the workspace and its first administrator. You can invite your team and connect SSO next.</p>
+            <p className="muted small">Create the workspace and its first administrator. Next you can invite your team and connect your MCP agent.</p>
             {status?.sso_enabled && (
               <div className="setup-sso-card">
                 <div>
@@ -129,19 +191,38 @@ export default function SetupPage() {
                 <a className="btn" href="/api/v1/auth/oidc/login?next=/">{status.sso_button_label || "Sign in with SSO"}</a>
               </div>
             )}
-            <form className="stack setup-form" onSubmit={(event) => { event.preventDefault(); goTeam(); }}>
-              <label>Workspace name<input value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} placeholder="Acme Research" required maxLength={80} /></label>
+            <form className="stack setup-form" noValidate onSubmit={(event) => { event.preventDefault(); goTeam(); }}>
+              <div className="field-block">
+                <label>Workspace name<input value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} placeholder="Acme Research" maxLength={80} aria-invalid={Boolean(fieldErrors.workspace)} /></label>
+                {fieldErrors.workspace && <span className="field-error" role="alert">{fieldErrors.workspace}</span>}
+              </div>
               <div className="setup-grid">
-                <label>Admin username<input name="username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required maxLength={80} /></label>
+                <div className="field-block">
+                  <label>Admin username<input name="username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" maxLength={80} aria-invalid={Boolean(fieldErrors.username)} /></label>
+                  {fieldErrors.username && <span className="field-error" role="alert">{fieldErrors.username}</span>}
+                </div>
                 <label>Display name<input name="display_name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Ada Lovelace" /></label>
               </div>
               <label>Email (optional)<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="ada@example.com" /></label>
               <div className="setup-grid">
-                <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" required minLength={8} /></label>
-                <label>Confirm password<input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" required minLength={8} /></label>
+                <div className="field-block">
+                  <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={8} aria-describedby="setup-password-hint" aria-invalid={Boolean(fieldErrors.password)} /></label>
+                  <span id="setup-password-hint" className="field-hint">At least 8 characters.</span>
+                  {fieldErrors.password && <span className="field-error" role="alert">{fieldErrors.password}</span>}
+                </div>
+                <div className="field-block">
+                  <label>Confirm password<input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" minLength={8} aria-invalid={Boolean(fieldErrors.confirm)} /></label>
+                  {fieldErrors.confirm && <span className="field-error" role="alert">{fieldErrors.confirm}</span>}
+                </div>
               </div>
               {status?.setup_token_required && (
-                <label>Setup token<input type="password" value={setupToken} onChange={(e) => setSetupToken(e.target.value)} placeholder="WRAITH_SETUP_TOKEN from your container config" required /></label>
+                <div className="field-block">
+                  <label>Setup token<input type="password" value={setupToken} onChange={(e) => setSetupToken(e.target.value)} placeholder="Enter the setup token from your operator" aria-describedby="setup-token-hint" aria-invalid={Boolean(fieldErrors.setupToken)} /></label>
+                  <span id="setup-token-hint" className="field-hint">
+                    The one-time token configured when Wraith was started; it prevents anyone else from claiming this empty instance. <a href={docsHref("setup")} target="_blank" rel="noreferrer">Where to find it</a>.
+                  </span>
+                  {fieldErrors.setupToken && <span className="field-error" role="alert">{fieldErrors.setupToken}</span>}
+                </div>
               )}
               <button className="btn primary" type="submit">Continue</button>
             </form>
@@ -185,7 +266,7 @@ export default function SetupPage() {
               <button className="btn" type="button" onClick={() => setStep(0)} disabled={busy}>Back</button>
               <button className="btn primary" type="button" onClick={finish} disabled={busy}>{busy ? "Setting up workspace…" : "Finish setup"}</button>
             </div>
-            <button className="link-button small" type="button" onClick={() => { setInvites([]); setStep(1); finish(); }} disabled={busy}>Skip invitations for now</button>
+            <button className="link-button small" type="button" onClick={() => { setInvites([]); finish(); }} disabled={busy}>Skip invitations for now</button>
           </>
         )}
 
@@ -194,7 +275,7 @@ export default function SetupPage() {
             <p className="small"><strong>{workspaceName}</strong> is ready. You are signed in as <strong>{username}</strong> (admin).</p>
             {createdInvites.length > 0 && (
               <div className="setup-created-invites">
-                <p className="small muted">Share these one-time invite links. They will not be shown again:</p>
+                <p className="small muted">Share these one-time invite links. They will not be shown again after you leave:</p>
                 {createdInvites.map((invite) => (
                   <div className="setup-link" key={invite.id}>
                     <div>
@@ -206,9 +287,47 @@ export default function SetupPage() {
                 ))}
               </div>
             )}
+
+            <section className="setup-agent-panel" aria-labelledby="setup-agent-title">
+              <div>
+                <h2 id="setup-agent-title">Connect your agent</h2>
+                <p className="small muted">
+                  Wraith is driven by your MCP agent. Create a personal token for it now (shown once), copy it into your client, or continue to the Connect guide for provider-specific snippets.
+                </p>
+              </div>
+              {agentToken ? (
+                <div className="setup-token-result">
+                  <div className="mono small token-created" aria-live="polite">{agentToken}</div>
+                  <div className="row">
+                    <CopyButton value={agentToken} label="Copy token" />
+                    <Link
+                      className="btn primary"
+                      href="/connect"
+                      onClick={(event) => { if (!confirmLeaveWithInvites()) event.preventDefault(); }}
+                    >
+                      Open Connect guide
+                    </Link>
+                  </div>
+                </div>
+              ) : (
+                <div className="row">
+                  <button className="btn primary" type="button" onClick={createAgentToken} disabled={tokenBusy}>
+                    {tokenBusy ? "Creating token…" : "Create agent token"}
+                  </button>
+                  <Link
+                    className="btn"
+                    href="/connect"
+                    onClick={(event) => { if (!confirmLeaveWithInvites()) event.preventDefault(); }}
+                  >
+                    View Connect guide
+                  </Link>
+                </div>
+              )}
+            </section>
+
             <div className="row setup-actions">
-              <button className="btn primary" type="button" onClick={() => router.push("/")}>Open workspace</button>
-              <a className="btn" href="/settings">Team settings</a>
+              <button className="btn" type="button" onClick={openWorkspace}>Open workspace</button>
+              <button className="btn" type="button" onClick={() => { if (confirmLeaveWithInvites()) router.push("/settings"); }}>Team settings</button>
             </div>
           </>
         )}

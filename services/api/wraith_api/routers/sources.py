@@ -99,6 +99,7 @@ def register_source_routes(app: FastAPI) -> None:
                     "created_at": iso(rev.created_at),
                     "note": rev.note,
                     "author": rev.author,
+                    "recipe": rev.recipe_yaml,
                 }
                 for rev in revisions
             ],

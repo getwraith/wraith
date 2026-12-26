@@ -2,8 +2,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
-import { Check, Copy, KeyRound, Pencil, Plus, RotateCw, ShieldCheck, Trash2, X } from "lucide-react";
+import { docsHref } from "@/lib/docs";
+import { Check, Copy, Pencil, Plus, RotateCw, Trash2, X } from "lucide-react";
 import { useMinLoading } from "@/lib/useMinLoading";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EmptyState, SkeletonTable } from "@/components/State";
 import { ResourceActions } from "@/components/ResourceActions";
 
@@ -54,7 +56,6 @@ type Delivery = {
   updated_at?: string | null;
 };
 
-const TYPE_LABELS: Record<string, string> = { webhook: "Webhook", slack: "Slack", discord: "Discord" };
 const TYPE_COPY: Record<string, string> = {
   webhook: "Signed JSON POST to your HTTPS endpoint.",
   slack: "Incoming webhook for a Slack channel.",
@@ -77,8 +78,24 @@ function statusBadge(status: string) {
   return <span className={`badge ${cls}`}>{status}</span>;
 }
 
+function minutesToTime(value?: number | null): string {
+  if (value == null) return "";
+  const hours = Math.floor(Number(value) / 60).toString().padStart(2, "0");
+  const mins = (Number(value) % 60).toString().padStart(2, "0");
+  return `${hours}:${mins}`;
+}
+
+function timeToMinutes(value: string): number | null {
+  if (!value) return null;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value);
+  if (!match) return null;
+  const hours = Number(match[1]); const mins = Number(match[2]);
+  if (hours > 23 || mins > 59) return null;
+  return hours * 60 + mins;
+}
+
 function CopyValue({ value }: { value: string }) {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   return (
     <button
       className="btn btn-small"
@@ -86,17 +103,21 @@ function CopyValue({ value }: { value: string }) {
       onClick={async () => {
         try {
           await navigator.clipboard.writeText(value);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1400);
+          setState("copied");
         } catch {
-          setCopied(false);
+          setState("failed");
         }
+        setTimeout(() => setState("idle"), 1800);
       }}
     >
-      {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-      {copied ? "Copied" : "Copy"}
+      {state === "copied" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+      {state === "copied" ? "Copied" : state === "failed" ? "Copy failed — select text" : "Copy"}
     </button>
   );
+}
+
+function sortDeliveries(rows: Delivery[]): Delivery[] {
+  return [...rows].sort((a, b) => String(b.created_at || b.updated_at || "").localeCompare(String(a.created_at || a.updated_at || "")) || b.id - a.id);
 }
 
 export default function ChannelsPage() {
@@ -110,7 +131,6 @@ export default function ChannelsPage() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [deliveryQuery, setDeliveryQuery] = useState("");
-
   const [editingId, setEditingId] = useState<number | null>(null);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -124,24 +144,31 @@ export default function ChannelsPage() {
   const [batchMinutes, setBatchMinutes] = useState("0");
   const [rateLimit, setRateLimit] = useState("0");
   const [secretReveal, setSecretReveal] = useState<{ name: string; secret: string; label: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Channel | null>(null);
 
   const load = async () => {
     try {
-      const [c, d] = await Promise.all([api<any>("/api/v1/channels"), api<any>("/api/v1/deliveries?limit=60")]);
+      const [c, d] = await Promise.all([api<any>("/api/v1/channels"), api<any>("/api/v1/deliveries?limit=200")]);
       setChannels(c.channels || []);
-      setDeliveries(d.deliveries || []);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
+      setDeliveries(sortDeliveries(d.deliveries || []));
+    } catch (e) { setError(String(e)); } finally { setLoading(false); }
   };
 
   useEffect(() => { load(); }, []);
   const showLoading = useMinLoading(loading);
+
+  const sortedDeliveries = useMemo(() => sortDeliveries(deliveries), [deliveries]);
+  const latestByChannel = useMemo(() => {
+    const map: Record<number, Delivery> = {};
+    for (const delivery of sortedDeliveries) {
+      if (!(delivery.channel_id in map)) map[delivery.channel_id] = delivery;
+    }
+    return map;
+  }, [sortedDeliveries]);
+
   const filteredDeliveries = useMemo(() => {
     const needle = deliveryQuery.trim().toLowerCase();
-    return deliveries.filter((delivery) => {
+    return sortedDeliveries.filter((delivery) => {
       if (deliveryFilter !== "all" && delivery.status !== deliveryFilter) return false;
       const created = (delivery.created_at || "").slice(0, 10);
       if (dateFrom && created && created < dateFrom) return false;
@@ -152,7 +179,8 @@ export default function ChannelsPage() {
       }
       return true;
     });
-  }, [deliveries, deliveryFilter, dateFrom, dateTo, deliveryQuery]);
+  }, [sortedDeliveries, deliveryFilter, dateFrom, dateTo, deliveryQuery]);
+
   const exportQuery = useMemo(() => {
     const params = new URLSearchParams({ format: "csv", limit: "5000" });
     if (deliveryFilter !== "all") params.set("status", deliveryFilter);
@@ -161,61 +189,32 @@ export default function ChannelsPage() {
     if (deliveryQuery.trim()) params.set("q", deliveryQuery.trim());
     return params.toString();
   }, [deliveryFilter, dateFrom, dateTo, deliveryQuery]);
-  const unhealthy = channels.filter((channel) => channel.last_status === "error").length;
+
+  const unhealthy = sortedDeliveries.filter((delivery) => delivery.status === "error").length;
   const active = channels.filter((channel) => channel.enabled).length;
 
   const resetForm = () => {
-    setEditingId(null);
-    setName("");
-    setUrl("");
-    setType("webhook");
-    setMode("digest");
-    setEnabled(true);
-    setHeadersText("");
-    setTemplate("");
-    setDigestStart("");
-    setDigestEnd("");
-    setBatchMinutes("0");
-    setRateLimit("0");
+    setEditingId(null); setName(""); setUrl(""); setType("webhook"); setMode("digest"); setEnabled(true);
+    setHeadersText(""); setTemplate(""); setDigestStart(""); setDigestEnd(""); setBatchMinutes("0"); setRateLimit("0");
     setError("");
   };
 
   const startEdit = (channel: Channel) => {
-    setEditingId(channel.id);
-    setName(channel.name);
-    setUrl("");
-    setType(channel.type);
-    setMode(channel.mode);
-    setEnabled(channel.enabled);
-    setHeadersText("");
-    setTemplate(channel.template || "");
-    setDigestStart(channel.digest_window_start != null ? String(channel.digest_window_start) : "");
-    setDigestEnd(channel.digest_window_end != null ? String(channel.digest_window_end) : "");
-    setBatchMinutes(String(channel.batch_window_minutes || 0));
-    setRateLimit(String(channel.rate_limit_per_minute || 0));
-    setStatus("");
-    setError("");
+    setEditingId(channel.id); setName(channel.name); setUrl(""); setType(channel.type); setMode(channel.mode); setEnabled(channel.enabled);
+    setHeadersText(""); setTemplate(channel.template || "");
+    setDigestStart(minutesToTime(channel.digest_window_start)); setDigestEnd(minutesToTime(channel.digest_window_end));
+    setBatchMinutes(String(channel.batch_window_minutes || 0)); setRateLimit(String(channel.rate_limit_per_minute || 0));
+    setStatus(""); setError("");
   };
 
   const run = async (action: () => Promise<void>, done = "") => {
-    setBusy(true);
-    setError("");
-    setStatus("");
-    try {
-      await action();
-      if (done) setStatus(done);
-      await load();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
+    setBusy(true); setError(""); setStatus("");
+    try { await action(); if (done) setStatus(done); await load(); }
+    catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
 
   const saveChannel = async () => {
-    setBusy(true);
-    setError("");
-    setStatus("");
+    setBusy(true); setError(""); setStatus("");
     try {
       const customHeaders: Record<string, string> = {};
       for (const line of headersText.split("\n")) {
@@ -225,12 +224,16 @@ export default function ChannelsPage() {
         if (sep < 1) throw new Error("Custom headers use one Name: value pair per line.");
         customHeaders[trimmed.slice(0, sep).trim()] = trimmed.slice(sep + 1).trim();
       }
+      const startMinutes = timeToMinutes(digestStart);
+      const endMinutes = timeToMinutes(digestEnd);
+      if ((digestStart && startMinutes === null) || (digestEnd && endMinutes === null)) throw new Error("Digest window times must use 24-hour HH:MM (UTC).");
+      if ((startMinutes === null) !== (endMinutes === null)) throw new Error("Set both digest window start and end, or leave both blank.");
       const payload: any = {
         name, type, mode, enabled,
         batch_window_minutes: Number(batchMinutes || 0),
         rate_limit_per_minute: Number(rateLimit || 0),
-        digest_window_start: digestStart === "" ? null : Number(digestStart),
-        digest_window_end: digestEnd === "" ? null : Number(digestEnd),
+        digest_window_start: startMinutes,
+        digest_window_end: endMinutes,
       };
       if (Object.keys(customHeaders).length > 0 || editingId === null) payload.headers = customHeaders;
       if (template.trim() || editingId === null) payload.template = template.trim() || null;
@@ -239,109 +242,113 @@ export default function ChannelsPage() {
         ? await api<any>("/api/v1/channels", { method: "POST", body: JSON.stringify(payload) })
         : await api<any>(`/api/v1/channels/${editingId}`, { method: "PATCH", body: JSON.stringify(payload) });
       if (response.signing_secret) {
-        setSecretReveal({
-          name: response.channel?.name || name,
-          secret: response.signing_secret,
-          label: editingId === null ? "Signing secret created" : "Signing secret created for webhook",
-        });
+        setSecretReveal({ name: response.channel?.name || name, secret: response.signing_secret, label: editingId === null ? "Signing secret created" : "Signing secret created for webhook" });
       }
       setStatus(editingId === null ? "Channel created." : "Channel updated.");
       resetForm();
       await load();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
+    } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  };
+
+  const enableChannel = async (channelId: number) => {
+    await api(`/api/v1/channels/${channelId}`, { method: "PATCH", body: JSON.stringify({ enabled: true }) });
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setBusy(true); setError("");
+    try {
+      await api(`/api/v1/channels/${deleteTarget.id}`, { method: "DELETE" });
+      setStatus(`${deleteTarget.name} deleted.`);
+      setDeleteTarget(null);
+      await load();
+    } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
 
   return (
     <>
       <header className="page-head">
-        <div>
-          <h1>Delivery</h1>
-          <p>Secure destinations for job results, with signed webhooks, health checks and delivery history.</p>
-        </div>
-        <button className="btn" onClick={load}><RotateCw size={14} strokeWidth={2} aria-hidden="true" />Refresh</button>
+        <div><h1>Delivery</h1><p>Secure destinations for job results, with signed webhooks, health checks and delivery history.</p><div className="docs-links"><a href={docsHref("delivery")} target="_blank" rel="noreferrer">Channels &amp; delivery guide</a><a href={docsHref("mcp")} target="_blank" rel="noreferrer">Delivery via MCP</a></div></div>
+        <button className="btn" type="button" onClick={load}><RotateCw size={14} strokeWidth={2} aria-hidden="true" />Refresh</button>
       </header>
       {error && <div className="error" role="alert">{error}</div>}
-      {status && <div className="success" role="status">{status}</div>}
+      {status && <div className="success" role="status" aria-live="polite">{status}</div>}
 
       <div className="channel-overview">
-        <div className="channel-stat"><span className="eyebrow">Destinations</span><strong>{channels.length}</strong><span className="small muted">{active} enabled</span></div>
-        <div className="channel-stat"><span className="eyebrow">Needs attention</span><strong className={unhealthy ? "tone-red" : ""}>{unhealthy}</strong><span className="small muted">last delivery failed</span></div>
-        <div className="channel-stat"><span className="eyebrow">Delivery safety</span><strong className="stat-icon"><ShieldCheck size={22} strokeWidth={1.8} aria-hidden="true" /></strong><span className="small muted">HTTPS only · secrets encrypted · HMAC signatures</span></div>
+        <div className="channel-stat"><span className="stat-label">Channels</span><strong>{channels.length}</strong><span className="small muted">{active} enabled</span></div>
+        <div className="channel-stat"><span className="stat-label">Needs attention</span><strong className={unhealthy ? "tone-red" : ""}>{unhealthy}</strong><span className="small muted">failed deliveries in recent history</span></div>
+        <div className="channel-stat"><span className="stat-label">Delivery safety</span><strong className="stat-icon">HTTPS only</strong><span className="small muted">secrets encrypted at rest · HMAC signatures</span></div>
       </div>
 
       <div className="workspace channel-workspace">
         <div className="stack">
           <section className="panel">
-            <div className="panel-head"><h2>Destinations</h2><span className="panel-note">{channels.length} configured</span></div>
+            <div className="panel-head"><h2>Delivery channels</h2><span className="panel-note">{channels.length} configured</span></div>
             {showLoading ? <SkeletonTable label="Loading destinations…" rows={4} cols={5} /> : channels.length === 0 ? (
-              <EmptyState icon="link-color" title="No destinations yet">
-                Add a signed webhook, Slack webhook or Discord webhook to send job output somewhere durable.
+              <EmptyState icon="inbox-color" title="No delivery channels yet" compact>
+                Add a signed webhook, Slack or Discord destination. Results are still stored and exportable without a channel.
               </EmptyState>
             ) : (
               <div className="channel-list">
-                {channels.map((channel) => (
-                  <article key={channel.id} className={`channel-card ${!channel.enabled ? "is-disabled" : ""}`}>
-                    <div className="channel-main">
-                      <div className="channel-title-row">
-                        <h3>{channel.name}</h3>
-                        <span className="type-pill">{TYPE_LABELS[channel.type] || channel.type}</span>
-                        <span className="mode-pill">{channel.mode}</span>
-                        {!channel.enabled && <span className="badge">paused</span>}
-                      </div>
-                      <div className="channel-url mono small">{channel.url_masked}</div>
-                      <div className="channel-meta small muted">
-                        {channel.job_count ? `${channel.job_count} job${channel.job_count === 1 ? "" : "s"}` : "Not attached to a job"}
-                        {channel.type === "webhook" && channel.has_signing_secret ? " · signed with X-Wraith-Signature" : ""}
-                        {channel.secret_expired ? " · signing secret expired" : channel.secret_expiring_soon ? ` · signing secret expires ${formatDateTime(channel.signing_secret_expires_at)}` : ""}
-                        {channel.has_previous_signing_secret ? ` · previous key accepted until ${formatDateTime(channel.previous_secret_expires_at)}` : ""}
-                      </div>
-                      {(channel.batch_window_minutes || channel.rate_limit_per_minute || channel.digest_window_start != null) && (
-                        <div className="channel-meta small muted">
-                          {channel.batch_window_minutes ? `batch ${channel.batch_window_minutes} min` : ""}
-                          {channel.rate_limit_per_minute ? ` · rate limit ${channel.rate_limit_per_minute}/min` : ""}
-                          {channel.digest_window_start != null && channel.digest_window_end != null ? ` · window ${channel.digest_window_start}–${channel.digest_window_end} UTC min` : ""}
-                          {channel.header_names?.length ? ` · headers: ${channel.header_names.join(", ")}` : ""}
+                {channels.map((channel) => {
+                  const latest = latestByChannel[channel.id];
+                  const latestStatus = latest?.status || channel.last_status;
+                  return (
+                    <article key={channel.id} className={`channel-card ${!channel.enabled ? "is-disabled" : ""}`}>
+                      <div className="channel-main">
+                        <div className="channel-title-row">
+                          <h3>{channel.name}</h3>
+                          <span className="type-pill">{channel.type}</span>
+                          <span className="mode-pill">{channel.mode}</span>
+                          {!channel.enabled && <span className="badge">paused</span>}
                         </div>
-                      )}
-                      <div className="channel-health small">
-                        {channel.last_status ? (
-                          <span>Last delivery: {statusBadge(channel.last_status)} <span className="muted">{formatDateTime(channel.last_delivery_at)}</span></span>
-                        ) : (
-                          <span className="muted">No deliveries yet</span>
+                        <div className="channel-url mono small">{channel.url_masked}</div>
+                        <div className="channel-meta small muted">
+                          {channel.job_count ? `${channel.job_count} job${channel.job_count === 1 ? "" : "s"}` : "Not attached to a job"}
+                          {channel.type === "webhook" && channel.has_signing_secret ? " · signed with X-Wraith-Signature" : ""}
+                          {channel.secret_expired ? " · signing secret expired" : channel.secret_expiring_soon ? ` · signing secret expires ${formatDateTime(channel.signing_secret_expires_at)}` : ""}
+                          {channel.has_previous_signing_secret ? ` · previous key accepted until ${formatDateTime(channel.previous_secret_expires_at)}` : ""}
+                        </div>
+                        {(channel.batch_window_minutes || channel.rate_limit_per_minute || channel.digest_window_start != null) && (
+                          <div className="channel-meta small muted">
+                            {channel.batch_window_minutes ? `batch ${channel.batch_window_minutes} min` : ""}
+                            {channel.rate_limit_per_minute ? ` · rate limit ${channel.rate_limit_per_minute}/min` : ""}
+                            {channel.digest_window_start != null && channel.digest_window_end != null ? ` · window ${minutesToTime(channel.digest_window_start)}–${minutesToTime(channel.digest_window_end)} UTC` : ""}
+                            {channel.header_names?.length ? ` · headers: ${channel.header_names.join(", ")}` : ""}
+                          </div>
                         )}
-                        {channel.last_test_at && (
-                          <span className="muted"> · test {channel.last_test_ok ? "passed" : "failed"} {formatDateTime(channel.last_test_at)}</span>
-                        )}
-                        {channel.last_status === "error" && channel.last_error && <div className="channel-error">{channel.last_error}</div>}
+                        <div className="channel-health small">
+                          {latest ? (
+                            <span>
+                              Last delivery: {statusBadge(latest.status)}{latest.http_status ? ` HTTP ${latest.http_status}` : ""} · {latest.items} item{latest.items === 1 ? "" : "s"} · {formatBytes(latest.bytes_sent)} · {latest.duration_ms != null ? `${latest.duration_ms} ms` : "—"} · {formatDateTime(latest.created_at)}
+                            </span>
+                          ) : latestStatus ? (
+                            <span>Last known status: {statusBadge(latestStatus)} {formatDateTime(channel.last_delivery_at)}</span>
+                          ) : (
+                            <span className="muted">No deliveries yet</span>
+                          )}
+                          {channel.last_test_at && <span className="muted"> · test {channel.last_test_ok ? "passed" : "failed"} {formatDateTime(channel.last_test_at)}</span>}
+                          {latest?.error && <div className="channel-error">{latest.error}</div>}
+                        </div>
                       </div>
-                    </div>
-                    <div className="channel-actions">
-                      <ResourceActions kind="channels" id={channel.id} name={channel.name} onChanged={load} />
-                      <button className="btn btn-small" disabled={busy} onClick={() => run(async () => {
-                        const result = await api<any>(`/api/v1/channels/${channel.id}/test`, { method: "POST" });
-                        if (!result.ok) throw new Error(result.error || `Test failed with HTTP ${result.http_status || "error"}.`);
-                      }, `Test message sent to ${channel.name}.`)}><RotateCw size={13} aria-hidden="true" />Test</button>
-                      <button className="btn btn-small" disabled={busy} onClick={() => startEdit(channel)}><Pencil size={13} aria-hidden="true" />Edit</button>
-                      <button className="btn btn-small" disabled={busy} onClick={() => run(async () => {
-                        await api(`/api/v1/channels/${channel.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !channel.enabled }) });
-                      }, channel.enabled ? "Channel paused." : "Channel enabled.")}>{channel.enabled ? "Pause" : "Enable"}</button>
-                      {channel.type === "webhook" && (
-                        <button className="btn btn-small" title="Rotate signing secret" disabled={busy} onClick={() => run(async () => {
-                          const result = await api<any>(`/api/v1/channels/${channel.id}/rotate-secret`, { method: "POST" });
-                          setSecretReveal({ name: channel.name, secret: result.signing_secret, label: "New signing secret" });
-                        }, "Signing secret rotated.")}><KeyRound size={13} aria-hidden="true" />Rotate key</button>
-                      )}
-                      <button className="btn btn-small danger" disabled={busy} onClick={() => {
-                        if (!confirm(`Delete ${channel.name}? Its delivery history will also be removed.`)) return;
-                        run(async () => { await api(`/api/v1/channels/${channel.id}`, { method: "DELETE" }); }, "Channel deleted.");
-                      }}><Trash2 size={13} aria-hidden="true" />Delete</button>
-                    </div>
-                  </article>
-                ))}
+                      <div className="channel-actions">
+                        <button className="btn btn-small" type="button" disabled={busy} onClick={() => run(async () => { const result = await api<any>(`/api/v1/channels/${channel.id}/test`, { method: "POST" }); if (!result.ok) throw new Error(result.error || "Test delivery failed."); }, `Test message sent to ${channel.name}.`)}><RotateCw size={13} aria-hidden="true" />Test</button>
+                        <button className="btn btn-small" type="button" disabled={busy} onClick={() => startEdit(channel)}><Pencil size={13} aria-hidden="true" />Edit</button>
+                        <button className="btn btn-small" type="button" disabled={busy} onClick={() => run(async () => { await api(`/api/v1/channels/${channel.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !channel.enabled }) }); }, channel.enabled ? "Channel paused." : "Channel enabled.")}>{channel.enabled ? "Pause" : "Enable"}</button>
+                        <details className="action-menu">
+                          <summary className="btn btn-small">More</summary>
+                          <div className="action-menu-panel">
+                            <ResourceActions kind="channels" id={channel.id} name={channel.name} onChanged={load} />
+                            {channel.type === "webhook" && (
+                              <button className="btn btn-small" type="button" disabled={busy} onClick={() => run(async () => { const result = await api<any>(`/api/v1/channels/${channel.id}/rotate-secret`, { method: "POST", body: JSON.stringify({ overlap_hours: 24 }) }); setSecretReveal({ name: channel.name, secret: result.signing_secret, label: "New signing secret (previous key remains valid for 24 h)" }); }, "Signing secret rotated.")}>Rotate signing key</button>
+                            )}
+                            <button className="btn btn-small danger" type="button" disabled={busy} onClick={() => setDeleteTarget(channel)}><Trash2 size={13} aria-hidden="true" />Delete channel</button>
+                          </div>
+                        </details>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -350,13 +357,12 @@ export default function ChannelsPage() {
             <div className="panel-head">
               <h2>Delivery log</h2>
               <div className="delivery-log-tools">
-                <input aria-label="Search deliveries" type="search" placeholder="Search channel, job, error…" value={deliveryQuery} onChange={(e) => setDeliveryQuery(e.target.value)} />
+                <label className="search-field delivery-search">
+                  <span className="sr-only">Search deliveries</span>
+                  <input aria-label="Search deliveries" type="search" placeholder="Search channel, job, error…" value={deliveryQuery} onChange={(e) => setDeliveryQuery(e.target.value)} />
+                </label>
                 <select aria-label="Filter delivery status" value={deliveryFilter} onChange={(e) => setDeliveryFilter(e.target.value)}>
-                  <option value="all">All statuses</option>
-                  <option value="ok">Delivered</option>
-                  <option value="error">Failed</option>
-                  <option value="pending">Pending</option>
-                  <option value="skipped">Skipped</option>
+                  <option value="all">All statuses</option><option value="ok">Delivered</option><option value="error">Failed</option><option value="pending">Pending</option><option value="skipped">Skipped</option>
                 </select>
                 <input aria-label="From date" type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
                 <input aria-label="To date" type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
@@ -369,31 +375,33 @@ export default function ChannelsPage() {
                 When a job with a channel runs, each attempt is recorded here with timing, payload size, response code and retry state.
               </EmptyState>
             ) : (
-              <div className="table-scroll">
-                <table className="table delivery-table">
-                  <thead><tr><th>Status</th><th>Channel</th><th>Job / run</th><th>Items</th><th>Transfer</th><th>When</th><th></th></tr></thead>
-                  <tbody>
-                    {filteredDeliveries.map((delivery) => (
+              <table className="table delivery-table responsive-table">
+                <thead><tr><th>Status</th><th>Channel</th><th>Job / run</th><th>Items</th><th>Transfer</th><th>When</th><th>Actions</th></tr></thead>
+                <tbody>
+                  {filteredDeliveries.map((delivery) => {
+                    const relatedChannel = channels.find((channel) => channel.id === delivery.channel_id);
+                    return (
                       <tr key={delivery.id}>
-                        <td>{statusBadge(delivery.status)} {delivery.http_status ? <span className="small muted">HTTP {delivery.http_status}</span> : null}</td>
-                        <td>{delivery.channel_name || `Channel #${delivery.channel_id}`}</td>
-                        <td className="small">{(delivery.job_name || "—")}{delivery.run_id ? <div className="muted">run #{delivery.run_id}</div> : null}</td>
-                        <td>{delivery.items}</td>
-                        <td className="small muted">{formatBytes(delivery.bytes_sent)} · {delivery.duration_ms != null ? `${delivery.duration_ms} ms` : "—"}{delivery.attempts ? ` · ${delivery.attempts} attempt${delivery.attempts === 1 ? "" : "s"}` : ""}</td>
-                        <td className="muted small">{formatDateTime(delivery.updated_at || delivery.created_at)}</td>
-                        <td>
-                          {delivery.status !== "ok" && delivery.job_id && delivery.run_id && (
-                            <button className="btn btn-small" disabled={busy} onClick={() => run(async () => {
-                              await api(`/api/v1/deliveries/${delivery.id}/retry`, { method: "POST" });
-                            }, "Delivery queued for retry.")}>Retry</button>
+                        <td data-label="Status">{statusBadge(delivery.status)}{delivery.http_status ? <span className="small muted"> HTTP {delivery.http_status}</span> : null}</td>
+                        <td data-label="Channel">{delivery.channel_name || `Channel #${delivery.channel_id}`}</td>
+                        <td data-label="Job / run" className="small">{delivery.job_name || "—"}{delivery.run_id ? <div className="muted">run #{delivery.run_id}</div> : null}</td>
+                        <td data-label="Items">{delivery.items}</td>
+                        <td data-label="Transfer" className="small muted">{formatBytes(delivery.bytes_sent)} · {delivery.duration_ms != null ? `${delivery.duration_ms} ms` : "—"}{delivery.attempts ? ` · ${delivery.attempts} attempt${delivery.attempts === 1 ? "" : "s"}` : ""}</td>
+                        <td data-label="When" className="muted small">{formatDateTime(delivery.created_at || delivery.updated_at)}</td>
+                        <td data-label="Actions">
+                          {delivery.status === "error" && delivery.job_id && delivery.run_id && (
+                            <button className="btn btn-small" type="button" disabled={busy} onClick={() => run(async () => { await api(`/api/v1/deliveries/${delivery.id}/retry`, { method: "POST" }); }, "Delivery queued for retry.")}>Retry</button>
+                          )}
+                          {delivery.status === "skipped" && relatedChannel && !relatedChannel.enabled && (
+                            <button className="btn btn-small" type="button" disabled={busy} onClick={() => run(() => enableChannel(relatedChannel.id), "Channel enabled. Failed or skipped deliveries are not retried automatically.")}>Enable channel</button>
                           )}
                           {delivery.error && <div className="delivery-error small" title={delivery.error}>{delivery.error}</div>}
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    );
+                  })}
+                </tbody>
+              </table>
             )}
           </section>
         </div>
@@ -402,15 +410,13 @@ export default function ChannelsPage() {
           <section className="panel channel-form-panel">
             <div className="panel-head">
               <h2>{editingId === null ? "Add channel" : "Edit channel"}</h2>
-              {editingId !== null && <button className="btn btn-small" onClick={resetForm}><X size={13} aria-hidden="true" />Cancel</button>}
+              {editingId !== null && <button className="btn btn-small" type="button" onClick={resetForm}><X size={13} aria-hidden="true" />Cancel</button>}
             </div>
             <form className="stack channel-form" onSubmit={(event) => { event.preventDefault(); saveChannel(); }}>
               <label>Name<input name="channel_name" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} placeholder="Team alerts" required maxLength={80} /></label>
               <label>Type
                 <select name="channel_type" value={type} onChange={(e) => setType(e.target.value)}>
-                  <option value="webhook">Webhook</option>
-                  <option value="slack">Slack</option>
-                  <option value="discord">Discord</option>
+                  <option value="webhook">Webhook</option><option value="slack">Slack</option><option value="discord">Discord</option>
                 </select>
                 <span className="field-hint">{TYPE_COPY[type]}</span>
               </label>
@@ -420,35 +426,39 @@ export default function ChannelsPage() {
               </label>
               <label>Delivery mode
                 <select name="channel_mode" value={mode} onChange={(e) => setMode(e.target.value)}>
-                  <option value="digest">Digest — one batch per run</option>
-                  <option value="per_item">Per item — one request per result</option>
+                  <option value="digest">Digest — one batch per run</option><option value="per_item">Per item — one request per result</option>
                 </select>
                 <span className="field-hint">{MODE_COPY[mode]}</span>
               </label>
-              <label>Custom headers (optional, one <code>Name: value</code> per line)
-                <textarea rows={2} value={headersText} onChange={(e) => setHeadersText(e.target.value)} placeholder={"X-Team: research\nAuthorization: Bearer …" + (editingId !== null && "" ? "" : "")} spellCheck={false} />
-                <span className="field-hint">Encrypted at rest and never returned in clear text.{editingId !== null ? " Leave blank to keep saved headers." : ""}</span>
-              </label>
-              <label>Webhook body template (optional Jinja)
-                <textarea rows={3} value={template} onChange={(e) => setTemplate(e.target.value)} placeholder={'{"event": "{{ event }}", "items": {{ items | tojson }}}'} spellCheck={false} />
-                <span className="field-hint">Rendered in a sandbox with the event payload. Leave blank for the default JSON payload.</span>
-              </label>
-              <div className="row" style={{ gap: ".6rem", flexWrap: "wrap" }}>
-                <label>Digest window start (UTC min)<input type="number" min={0} max={1439} value={digestStart} onChange={(e) => setDigestStart(e.target.value)} placeholder="e.g. 540" /></label>
-                <label>Digest window end (UTC min)<input type="number" min={0} max={1439} value={digestEnd} onChange={(e) => setDigestEnd(e.target.value)} placeholder="e.g. 1020" /></label>
-              </div>
-              <div className="row" style={{ gap: ".6rem", flexWrap: "wrap" }}>
-                <label>Batch window (minutes)<input type="number" min={0} max={1440} value={batchMinutes} onChange={(e) => setBatchMinutes(e.target.value)} /></label>
-                <label>Rate limit (per minute)<input type="number" min={0} max={10000} value={rateLimit} onChange={(e) => setRateLimit(e.target.value)} /></label>
-              </div>
               <label className="checkbox-row"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /><span>Enabled</span></label>
-              <button className="btn primary" disabled={busy || !name.trim() || (editingId === null && !url.trim())}><Plus size={14} strokeWidth={2} aria-hidden="true" />{busy ? "Saving…" : editingId === null ? "Add channel" : "Save changes"}</button>
+              <details className="advanced-fields">
+                <summary>Advanced delivery options</summary>
+                <div className="stack">
+                  <label>Custom headers (one <code>Name: value</code> per line)
+                    <textarea rows={2} value={headersText} onChange={(e) => setHeadersText(e.target.value)} placeholder={"X-Team: research\nAuthorization: Bearer …"} spellCheck={false} />
+                    <span className="field-hint">Encrypted at rest and never returned in clear text.{editingId !== null ? " Leave blank to keep saved headers." : ""}</span>
+                  </label>
+                  <label>Webhook body template (optional Jinja)
+                    <textarea rows={3} value={template} onChange={(e) => setTemplate(e.target.value)} placeholder={'{"event": "{{ event }}", "items": {{ items | tojson }}}'} spellCheck={false} />
+                    <span className="field-hint">Rendered in a sandbox with the event payload. Leave blank for the default JSON payload.</span>
+                  </label>
+                  <div className="field-grid">
+                    <label>Digest window start (UTC)<input type="time" value={digestStart} onChange={(e) => setDigestStart(e.target.value)} /></label>
+                    <label>Digest window end (UTC)<input type="time" value={digestEnd} onChange={(e) => setDigestEnd(e.target.value)} /></label>
+                  </div>
+                  <div className="field-grid">
+                    <label>Batch window (minutes)<input type="number" min={0} max={1440} value={batchMinutes} onChange={(e) => setBatchMinutes(e.target.value)} /></label>
+                    <label>Rate limit (per minute)<input type="number" min={0} max={10000} value={rateLimit} onChange={(e) => setRateLimit(e.target.value)} /></label>
+                  </div>
+                </div>
+              </details>
+              <button className="btn primary" type="submit" disabled={busy || !name.trim() || (editingId === null && !url.trim())}>{busy ? "Saving…" : editingId === null ? <><Plus size={14} strokeWidth={2} aria-hidden="true" />Add channel</> : "Save changes"}</button>
             </form>
           </section>
 
           {secretReveal && (
             <section className="panel secret-panel">
-              <div className="panel-head"><h2>{secretReveal.label}</h2><button className="btn btn-small" onClick={() => setSecretReveal(null)}><X size={13} aria-hidden="true" />Dismiss</button></div>
+              <div className="panel-head"><h2>{secretReveal.label}</h2><button className="btn btn-small" type="button" onClick={() => setSecretReveal(null)}><X size={13} aria-hidden="true" />Dismiss</button></div>
               <p className="small muted">Copy this secret now — it will not be shown again. {secretReveal.name} signs every webhook with <code>X-Wraith-Signature: t=&lt;timestamp&gt;,v1=&lt;hmac&gt;</code> over <code>timestamp.body</code>.</p>
               <div className="secret-value mono">{secretReveal.secret}</div>
               <div className="row" style={{ marginTop: ".55rem" }}><CopyValue value={secretReveal.secret} /></div>
@@ -459,14 +469,18 @@ export default function ChannelsPage() {
             <div className="panel-head"><h2>How transfers stay safe</h2></div>
             <ul className="safety-list small muted">
               <li><strong>HTTPS only</strong> — private, loopback and credentialed URLs are rejected by default.</li>
-              <li><strong>Encrypted at rest</strong> — webhook URLs and signing secrets are stored encrypted and masked in the UI/API.</li>
-              <li><strong>Signed webhooks</strong> — verify <code>X-Wraith-Signature</code> and timestamp before trusting a payload.</li>
+              <li><strong>Encrypted at rest</strong> — webhook URLs, custom headers and signing secrets are stored encrypted and masked in the UI/API.</li>
+              <li><strong>Signed webhooks</strong> — verify <code>X-Wraith-Signature</code> and timestamp before trusting a payload. During rotation, the previous key stays valid for the overlap window.</li>
               <li><strong>Idempotent retries</strong> — <code>X-Wraith-Delivery</code> stays stable across retries; verify and dedupe on your side.</li>
               <li><strong>Test before wiring jobs</strong> — send a test message, then attach the channel to a job.</li>
             </ul>
           </section>
         </aside>
       </div>
+
+      <ConfirmDialog open={Boolean(deleteTarget)} title={deleteTarget ? `Delete ${deleteTarget.name}?` : "Delete channel"} confirmLabel="Delete channel" danger busy={busy} onCancel={() => setDeleteTarget(null)} onConfirm={confirmDelete}>
+        This removes the channel and its delivery history. Jobs using it will no longer deliver to it. This cannot be undone.
+      </ConfirmDialog>
     </>
   );
 }
