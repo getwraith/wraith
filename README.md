@@ -36,10 +36,77 @@ events, and per-workspace roles.
 ## Demo
 
 <p align="center">
-  <img src="services/web/brand/readme-opencode-demo.gif" alt="OpenCode using Wraith MCP to retrieve the 14 turtle families from the Scrape This Site iframe demo" width="840">
+  <img src="services/web/brand/readme-opencode-demo.gif" alt="OpenCode in a single session tab using Wraith MCP to run the Turtles job and list all 14 turtle families" width="840">
 </p>
 
-<p align="center"><sub>OpenCode using Wraith over MCP to build and run a scraper. <a href="services/web/brand/readme-opencode-demo.webm">60 fps WebM</a> · <a href="https://getwraith.github.io/wraith-website/">More on the Wraith website</a></sub></p>
+<p align="center"><sub>Real OpenCode session (one tab, one Wraith MCP server) running the Turtles job and reading its results. <a href="services/web/brand/readme-opencode-demo.webm">WebM</a> · <a href="https://getwraith.github.io/wraith-website/">More on the Wraith website</a></sub></p>
+
+### Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="services/web/brand/readme-wraith-overview.webp" alt="Wraith overview with collection posture, egress summary, agent connection and delivery status"></td>
+    <td width="50%"><img src="services/web/brand/readme-wraith-connect.webp" alt="Wraith Connect page showing the MCP endpoint and client snippets"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="services/web/brand/readme-turtle-source.webp" alt="Wraith source page with the Turtles iframe recipe and sample preview"></td>
+    <td width="50%"><img src="services/web/brand/readme-turtle-job.webp" alt="Wraith job page with the Turtles workflow, timeline and delivery channels"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="services/web/brand/readme-turtle-results.webp" alt="Wraith results table with the 14 persisted turtle families"></td>
+    <td width="50%"><img src="services/web/brand/readme-wraith-delivery.webp" alt="Wraith delivery page with channel health, signed webhook settings and delivery log"></td>
+  </tr>
+</table>
+
+### Example source and workflow
+
+The demo scrapes the public Scrape This Site turtle iframe using this recipe, then
+shapes and caps the results in a workflow. The public demo uses direct egress;
+Tor remains the default and fails closed for real sources.
+
+```yaml
+steps:
+  - goto: "?frame=i"
+  - wait_for: body
+extract:
+  item: div.turtle-family-card
+  fields:
+    title: { from: [h3.family-name], transforms: [collapse_whitespace] }
+    url: { from: [a.btn], attribute: href, transforms: [absolute_url] }
+    content: { from: [h3.family-name], transforms: [collapse_whitespace] }
+    image: { from: [img.turtle-image], attribute: src, transforms: [absolute_url] }
+  follow: true
+  article_fields:
+    content: { from: [p.lead], transforms: [strip_html, collapse_whitespace] }
+    common_name: { from: [strong.common-name], transforms: [collapse_whitespace] }
+  max_items: 20
+```
+
+```yaml
+version: 1
+inputs:
+  max_items: 20
+steps:
+  - id: keep
+    type: filter
+    when: "{{ item.title | length > 0 and item.content | length > 0 }}"
+  - id: shape
+    type: set
+    fields:
+      family: "{{ item.title | trim }}"
+      common_name: "{{ item.fields.common_name | default('') | trim }}"
+      image: "{{ item.fields.image | default('') | trim }}"
+  - id: dedupe
+    type: dedupe
+    by: [url, title]
+  - id: newest
+    type: sort
+    by: title
+    order: asc
+  - id: cap
+    type: limit
+    max: "{{ inputs.max_items }}"
+```
 
 ## Quick start
 
