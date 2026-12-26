@@ -6,7 +6,7 @@ import { login } from "@/lib/api";
 
 export default function LoginPage() {
   const router = useRouter();
-  const [username, setUsername] = useState("admin");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -44,7 +44,7 @@ export default function LoginPage() {
           <label>Username<input name="username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" spellCheck={false} /></label>
           <label>Password<input name="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus /></label>
           {error && <div className="error" role="alert">{error}</div>}
-          <button className="btn primary" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+          <button className="btn primary" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
         </form>
         {sso?.sso_enabled && (
           <div className="sso-block">

@@ -57,47 +57,42 @@ export default function ResultsPage() {
   const [jobId, setJobId] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const load = () => {
+  const [applied, setApplied] = useState({ search: "", siteId: "", jobId: "" });
+  const requestKey = `${search.trim()}|${siteId}|${jobId}`;
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 220);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+  useEffect(() => {
+    let active = true;
+    setLoading(true); setError("");
     const params = new URLSearchParams({ limit: "500" });
-    if (search.trim()) params.set("q", search.trim());
+    if (debouncedSearch) params.set("q", debouncedSearch);
     if (siteId) params.set("source_id", siteId);
     if (jobId) params.set("job_id", jobId);
-    return Promise.all([
+    Promise.all([
       api<any>(`/api/v1/items/grouped?${params}`),
       api<any>("/api/v1/sources"),
       api<any>("/api/v1/jobs"),
-    ])
-      .then(([g, s, j]) => {
-        setGroups(g.groups);
-        setTotal(g.total);
-        setTruncated(Boolean(g.truncated));
-        setSites(s.sources);
-        setJobs(j.jobs);
-      })
-      .catch((e) => setError(String(e)))
-      .finally(() => setLoading(false));
-  };
-  useEffect(() => { load(); }, []);
-  const applyFilters = () => { setLoading(true); setError(""); load(); };
+    ]).then(([g, s, j]) => {
+      if (!active) return;
+      setGroups(g.groups || []); setTotal(g.total); setTruncated(Boolean(g.truncated)); setSites(s.sources || []); setJobs(j.jobs || []);
+      setApplied({ search: debouncedSearch, siteId, jobId });
+    }).catch((e) => { if (active) setError(String(e)); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [debouncedSearch, siteId, jobId]);
   const showLoading = useMinLoading(loading);
   const exportQuery = () => {
     const params = new URLSearchParams({ limit: "5000" });
-    if (search.trim()) params.set("q", search.trim());
-    if (siteId) params.set("source_id", siteId);
-    if (jobId) params.set("job_id", jobId);
+    if (applied.search) params.set("q", applied.search);
+    if (applied.siteId) params.set("source_id", applied.siteId);
+    if (applied.jobId) params.set("job_id", applied.jobId);
     return params.toString();
   };
   const filtering = Boolean(search.trim() || siteId || jobId);
-  const clearFilters = () => {
-    setSearch(""); setSiteId(""); setJobId(""); setLoading(true); setError("");
-    return Promise.all([
-      api<any>("/api/v1/items/grouped?limit=500"),
-      api<any>("/api/v1/sources"),
-      api<any>("/api/v1/jobs"),
-    ]).then(([g, s, j]) => {
-      setGroups(g.groups); setTotal(g.total); setTruncated(Boolean(g.truncated)); setSites(s.sources); setJobs(j.jobs);
-    }).catch((e) => setError(String(e))).finally(() => setLoading(false));
-  };
+  const filtersPending = requestKey !== `${applied.search}|${applied.siteId}|${applied.jobId}`;
+  const clearFilters = () => { setSearch(""); setSiteId(""); setJobId(""); };
 
   return (
     <>
@@ -108,10 +103,10 @@ export default function ResultsPage() {
           <div className="docs-links"><a href={docsHref("extracting-fields")} target="_blank" rel="noreferrer">Recipe &amp; fields</a><a href={docsHref("entities")} target="_blank" rel="noreferrer">Data model</a></div>
         </div>
       </header>
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
       <Tabs active="Results" tabs={[{ href: "/results", label: "Results" }, { href: "/runs", label: "Runs" }]} />
 
-      <form className="row data-filters" onSubmit={(event) => { event.preventDefault(); applyFilters(); }}>
+      <div className="row data-filters" role="search">
         <label className="search-field" style={{ flex: "1 1 260px" }}>
           <Search size={14} strokeWidth={2} aria-hidden="true" />
           <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search job results…" aria-label="Search results" />
@@ -124,9 +119,9 @@ export default function ResultsPage() {
           <option value="">All sources</option>
           {sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
         </select>
-        <button className="btn" type="submit">Apply filters</button>
-        {filtering && <button className="btn btn-small" type="button" onClick={clearFilters}>Clear</button>}
-      </form>
+        {filtering && <button className="btn btn-small" type="button" onClick={clearFilters}>Clear filters</button>}
+        {filtersPending && <span className="hint" role="status">Updating…</span>}
+      </div>
 
       <div className="data-summary-row">
         <span className="hint">
@@ -134,8 +129,8 @@ export default function ResultsPage() {
           {truncated ? " · showing the newest 500 items; narrow filters or open a job for the full table" : ""}
         </span>
         <div className="row">
-          <a className="btn" href={`/api/v1/items/export?format=csv&${exportQuery()}`}><Download size={14} strokeWidth={2} aria-hidden="true" />Export CSV</a>
-          <a className="btn" href={`/api/v1/items/export?format=json&${exportQuery()}`}><Download size={14} strokeWidth={2} aria-hidden="true" />Export JSON</a>
+          <a className={`btn ${filtersPending ? "is-disabled" : ""}`} aria-disabled={filtersPending} onClick={(event) => { if (filtersPending) event.preventDefault(); }} href={`/api/v1/items/export?format=csv&${exportQuery()}`}><Download size={14} strokeWidth={2} aria-hidden="true" />Export CSV</a>
+          <a className={`btn ${filtersPending ? "is-disabled" : ""}`} aria-disabled={filtersPending} onClick={(event) => { if (filtersPending) event.preventDefault(); }} href={`/api/v1/items/export?format=json&${exportQuery()}`}><Download size={14} strokeWidth={2} aria-hidden="true" />Export JSON</a>
         </div>
       </div>
 
@@ -160,7 +155,7 @@ export default function ResultsPage() {
           <details className="panel data-source data-job-group" key={group.job ? `job-${group.job.id}` : "source-samples"} open={index === 0 || Boolean(jobId || siteId)}>
             <summary>
               <div className="data-job-group-title">
-                <span className="data-source-name">{title}</span>
+                <span className="data-source-name" role="heading" aria-level={2}>{title}</span>
                 {group.latest_fetched_at && <span className="small muted">latest {formatDateTime(group.latest_fetched_at)}</span>}
               </div>
               <span className="data-source-sources">
@@ -180,20 +175,19 @@ export default function ResultsPage() {
                 </span>
                 <div className="row">
                   {group.job && <Link className="small" href={`/jobs/${group.job.id}`}>Open job</Link>}
-                  {group.job && <Link className="small" href={`/results/${group.job.id}`}>Open full table</Link>}
                 </div>
               </div>
-              <table className="table data-items">
+              <table className="table data-items responsive-table">
                 <thead><tr><th>Result</th><th>Source</th><th>Details</th></tr></thead>
                 <tbody>
                   {previewItems.map((item) => (
                     <tr key={item.id}>
-                      <td>
+                      <td data-label="Result">
                         <a href={item.url} target="_blank" rel="noreferrer">{item.title || item.url}</a>
                         {item.content && <div className="small muted item-excerpt">{item.content.slice(0, 160)}</div>}
                       </td>
-                      <td className="small muted">{item.source_name || "—"}</td>
-                      <td><ItemDetails item={item} /></td>
+                      <td data-label="Source" className="small muted">{item.source_name || "—"}</td>
+                      <td data-label="Details"><ItemDetails item={item} /></td>
                     </tr>
                   ))}
                 </tbody>

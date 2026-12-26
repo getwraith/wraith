@@ -6,8 +6,20 @@ import { api, setActiveWorkspace } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { useMinLoading } from "@/lib/useMinLoading";
 import { SkeletonSettings } from "@/components/State";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { countLabel } from "@/lib/format";
 
 const ROLES = ["viewer", "operator", "admin"];
+const PERMISSION_LABELS: Record<string, string> = {
+  "workspace:read": "View workspace & export",
+  "pages:inspect": "Inspect pages & preview",
+  "sources:write": "Manage sources",
+  "jobs:write": "Manage jobs & runs",
+  "channels:write": "Manage channels",
+  "proxies:manage": "Manage proxy pool",
+  "users:manage": "Manage users & roles",
+  "audit:view": "View audit log",
+};
 
 type Workspace = { id: number; name: string; slug: string; role?: string; archived?: boolean; archived_at?: string; created_at?: string };
 type Member = { user_id: number; username: string; display_name?: string; role: string; permissions?: string[] | null; effective_permissions?: string[]; enabled?: boolean; created_at?: string };
@@ -23,6 +35,9 @@ export default function WorkspacesPage() {
   const [renameSlug, setRenameSlug] = useState("");
   const [memberUsername, setMemberUsername] = useState("");
   const [memberRole, setMemberRole] = useState("viewer");
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [confirmName, setConfirmName] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -76,7 +91,7 @@ export default function WorkspacesPage() {
           <p>Create workspaces, switch between them, and manage membership and per-workspace roles. Sources, jobs, runs, items, channels, delivery logs, invites, tokens and audit events are isolated per workspace.</p>
           <div className="docs-links">
             <Link href="/settings">Account &amp; team settings</Link>
-            <Link href="/settings?panel=channels">Delivery settings</Link>
+            <Link href="/channels">Delivery settings</Link>
           </div>
         </div>
       </header>
@@ -88,20 +103,19 @@ export default function WorkspacesPage() {
         <div className="settings-grid">
           <section className="panel">
             <div className="panel-head"><h2>Your workspaces</h2><span className="panel-note">{workspaces.filter((item) => !item.archived).length} active</span></div>
-            <table className="table">
-              <thead><tr><th>Workspace</th><th>Slug</th><th>Role</th><th>Status</th><th></th></tr></thead>
+            <table className="table responsive-table">
+              <thead><tr><th>Workspace</th><th>Slug</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody>
                 {workspaces.map((workspace) => (
                   <tr key={workspace.id}>
-                    <td>{workspace.name}{session?.workspace_id === workspace.id ? <span className="badge green" style={{ marginLeft: ".4rem" }}>active</span> : null}</td>
-                    <td className="mono small">{workspace.slug}</td>
-                    <td className="small">{workspace.role || "member"}</td>
-                    <td><span className={`badge ${workspace.archived ? "red" : "green"}`}>{workspace.archived ? "archived" : "active"}</span></td>
-                    <td>
+                    <td data-label="Workspace">{workspace.name}{session?.workspace_id === workspace.id ? <span className="badge green" style={{ marginLeft: ".4rem" }}>active</span> : null}</td>
+                    <td data-label="Slug" className="mono small">{workspace.slug}</td>
+                    <td data-label="Role" className="small">{workspace.role || "member"}</td>
+                    <td data-label="Status"><span className={`badge ${workspace.archived ? "red" : "green"}`}>{workspace.archived ? "archived" : "active"}</span></td>
+                    <td data-label="Actions">
                       <div className="row" style={{ flexWrap: "wrap", gap: ".35rem" }}>
-                        <button className="btn btn-small" disabled={busy || Boolean(workspace.archived)} onClick={() => run(async () => { setActiveWorkspace(workspace.id); window.location.assign("/"); }, "", workspace.id)}>Switch</button>
-                        <Link className="btn btn-small" href={`/w/${workspace.slug}`}>Open /w/{workspace.slug}</Link>
-                        <button className="btn btn-small" disabled={busy} onClick={() => { setSelectedId(workspace.id); setRename(workspace.name); setRenameSlug(workspace.slug); }}>Details</button>
+                        <button className="btn btn-small" type="button" disabled={busy || Boolean(workspace.archived)} onClick={() => run(async () => { setActiveWorkspace(workspace.id); window.location.assign("/"); }, "", workspace.id)}>Switch</button>
+                        <button className={`btn btn-small ${selectedId === workspace.id ? "is-selected" : ""}`} type="button" disabled={busy} aria-pressed={selectedId === workspace.id} onClick={() => { setSelectedId(workspace.id); setRename(workspace.name); setRenameSlug(workspace.slug); setMembers([]); if (!workspace.archived && workspace.id === session?.workspace_id) { api<any>(`/api/v1/workspaces/${workspace.id}/members`).then((m) => setMembers(m.members || [])).catch(() => setMembers([])); } }}>Details</button>
                       </div>
                     </td>
                   </tr>
@@ -138,43 +152,28 @@ export default function WorkspacesPage() {
                     }, "Workspace updated.")}>Save workspace</button>
                   </div>
                   <div className="row" style={{ marginTop: ".7rem", flexWrap: "wrap", gap: ".4rem" }}>
-                    <button className="btn btn-small danger" disabled={busy} onClick={() => {
-                      if (!confirm(`Archive ${selected.name}? Its data stays stored and can be restored.`)) return;
-                      run(async () => {
-                        await api(`/api/v1/workspaces/${selected.id}`, { method: "DELETE" });
-                        setActiveWorkspace(null);
-                      }, "Workspace archived.", null);
-                    }}>Archive workspace</button>
-                    <button className="btn btn-small danger" disabled={busy || session?.instance_role !== "admin"} title="Instance admins only" onClick={() => {
-                      if (!confirm(`Permanently delete ${selected.name} and all of its sources, jobs, runs, items, channels and logs? This cannot be undone.`)) return;
-                      run(async () => {
-                        await api(`/api/v1/workspaces/${selected.id}?permanent=true`, { method: "DELETE" });
-                        setActiveWorkspace(null);
-                      }, "Workspace permanently deleted.", null);
-                    }}>Permanently delete</button>
+                    <button className="btn btn-small" type="button" disabled={busy} onClick={() => setArchiveOpen(true)}>Archive workspace</button>
+                    <button className="btn btn-small danger" type="button" disabled={busy || session?.instance_role !== "admin"} title="Instance admins only" onClick={() => { setConfirmName(""); setDeleteOpen(true); }}>Permanently delete</button>
                   </div>
 
-                  <div className="panel-head" style={{ marginTop: "1.4rem" }}><h3>Members</h3><span className="panel-note">{members.length} member{members.length === 1 ? "" : "s"}</span></div>
-                  <p className="muted small">Workspace admins can add existing users by username and give them a different role here than in other workspaces. At least one workspace admin is always required.</p>
-                  <table className="table">
-                    <thead><tr><th>User</th><th>Role</th><th>Effective permissions</th><th></th></tr></thead>
+                  <div className="panel-head" style={{ marginTop: "1.4rem" }}><h3>Members</h3><span className="panel-note">{countLabel(members.length, "member")}</span></div>
+                  <p className="muted small">Workspace admins can add existing users by username from Settings → Team and give them a different role here than in other workspaces. At least one workspace admin is always required.</p>
+                  <table className="table responsive-table">
+                    <thead><tr><th>User</th><th>Role</th><th>Effective permissions</th><th>Actions</th></tr></thead>
                     <tbody>
                       {members.map((member) => (
                         <tr key={member.user_id}>
-                          <td>{member.display_name || member.username}<div className="small muted mono">{member.username}</div></td>
-                          <td>
+                          <td data-label="User">{member.display_name || member.username}<div className="small muted mono">@{member.username}</div></td>
+                          <td data-label="Role">
                             <select aria-label={`Role for ${member.username}`} value={member.role} disabled={busy} onChange={(event) => run(async () => {
                               await api(`/api/v1/workspaces/${selected.id}/members/${member.user_id}`, { method: "PATCH", body: JSON.stringify({ role: event.target.value }) });
                             }, "Member role updated.")}>
                               {ROLES.map((role) => <option key={role} value={role}>{role}</option>)}
                             </select>
                           </td>
-                          <td className="small muted">{(member.effective_permissions || []).join(", ")}</td>
-                          <td>
-                            <button className="btn btn-small" disabled={busy} onClick={() => {
-                              if (!confirm(`Remove ${member.username} from ${selected.name}? Their resources in this workspace stay, but they lose access.`)) return;
-                              run(async () => { await api(`/api/v1/workspaces/${selected.id}/members/${member.user_id}`, { method: "DELETE" }); }, "Member removed.");
-                            }}>Remove</button>
+                          <td data-label="Permissions" className="small muted"><details className="permission-details"><summary>{countLabel((member.effective_permissions || []).length, "permission")}</summary><div>{(member.effective_permissions || []).map((p: string) => PERMISSION_LABELS[p] || p).join(", ")}</div></details></td>
+                          <td data-label="Actions">
+                            <button className="btn btn-small" type="button" disabled={busy} onClick={() => run(async () => { await api(`/api/v1/workspaces/${selected.id}/members/${member.user_id}`, { method: "DELETE" }); }, "Member removed.")}>Remove</button>
                           </td>
                         </tr>
                       ))}
@@ -183,10 +182,13 @@ export default function WorkspacesPage() {
                   <div className="inline-form">
                     <label>Username<input value={memberUsername} onChange={(e) => setMemberUsername(e.target.value)} placeholder="teammate" /></label>
                     <label>Role<select value={memberRole} onChange={(e) => setMemberRole(e.target.value)}>{ROLES.map((role) => <option key={role} value={role}>{role}</option>)}</select></label>
-                    <button className="btn primary" disabled={busy || !memberUsername.trim()} onClick={() => run(async () => {
-                      await api(`/api/v1/workspaces/${selected.id}/members`, { method: "POST", body: JSON.stringify({ username: memberUsername.trim(), role: memberRole }) });
-                      setMemberUsername("");
-                    }, "Member added.")}>Add member</button>
+                    <button className="btn primary" type="button" disabled={busy} onClick={() => {
+                      if (!memberUsername.trim()) { setError("Enter the username of an existing user."); return; }
+                      run(async () => {
+                        await api(`/api/v1/workspaces/${selected.id}/members`, { method: "POST", body: JSON.stringify({ username: memberUsername.trim(), role: memberRole }) });
+                        setMemberUsername("");
+                      }, "Member added.");
+                    }}>Add member</button>
                   </div>
                 </>
               )}
@@ -202,6 +204,46 @@ export default function WorkspacesPage() {
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={archiveOpen && Boolean(selected)}
+        title={`Archive ${selected?.name || "workspace"}?`}
+        confirmLabel="Archive workspace"
+        busy={busy}
+        onCancel={() => setArchiveOpen(false)}
+        onConfirm={() => {
+          if (!selected) return;
+          run(async () => {
+            await api(`/api/v1/workspaces/${selected.id}`, { method: "DELETE" });
+            setActiveWorkspace(null);
+            setArchiveOpen(false);
+          }, "Workspace archived.", null);
+        }}
+      >
+        Its sources, jobs, runs, items, channels and logs stay stored but hidden until you restore it. You can restore it from this page.
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={deleteOpen && Boolean(selected)}
+        title={`Permanently delete ${selected?.name || "workspace"}?`}
+        confirmLabel="Permanently delete"
+        danger
+        busy={busy}
+        onCancel={() => setDeleteOpen(false)}
+        onConfirm={() => {
+          if (!selected) return;
+          if (confirmName.trim() !== selected.name) { setError(`Type ${selected.name} to confirm permanent deletion.`); return; }
+          run(async () => {
+            await api(`/api/v1/workspaces/${selected.id}?permanent=true`, { method: "DELETE" });
+            setActiveWorkspace(null);
+            setDeleteOpen(false);
+          }, "Workspace permanently deleted.", null);
+        }}
+      >
+        <p>This permanently removes every source, job, run, item, channel and log in this workspace. This cannot be undone.</p>
+        <label style={{ marginTop: ".6rem" }}>Type <strong>{selected?.name}</strong> to confirm
+          <input value={confirmName} onChange={(event) => setConfirmName(event.target.value)} autoComplete="off" />
+        </label>
+      </ConfirmDialog>
     </>
   );
 }

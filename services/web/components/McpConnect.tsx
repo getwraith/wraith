@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { LogoLoader } from "@/components/State";
 import { Check, ChevronDown, Copy } from "lucide-react";
 import { useMinLoading } from "@/lib/useMinLoading";
+import { docsHref } from "@/lib/docs";
 
 type McpStatus = {
   url: string;
@@ -196,24 +197,44 @@ function providers(token: string): Provider[] {
   ];
 }
 
+function fallbackCopy(text: string): boolean {
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy") === true;
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const copy = async () => {
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      } else {
+        ok = fallbackCopy(text);
+      }
+    } catch {
+      ok = fallbackCopy(text);
+    }
+    setState(ok ? "copied" : "failed");
+    setTimeout(() => setState("idle"), ok ? 1600 : 2600);
+  };
   return (
-    <button
-      type="button"
-      className="btn mcp-copy"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        } catch {
-          setCopied(false);
-        }
-      }}
-    >
-      {copied ? <Check size={13} strokeWidth={2} aria-hidden="true" /> : <Copy size={13} strokeWidth={2} aria-hidden="true" />}
-      {copied ? "Copied" : "Copy"}
+    <button type="button" className={`btn mcp-copy ${state === "failed" ? "is-copy-error" : ""}`} onClick={copy} aria-live="polite">
+      {state === "copied" ? <Check size={13} strokeWidth={2} aria-hidden="true" /> : <Copy size={13} strokeWidth={2} aria-hidden="true" />}
+      {state === "copied" ? "Copied" : state === "failed" ? "Copy failed — select text" : "Copy"}
     </button>
   );
 }
@@ -221,18 +242,24 @@ function CopyButton({ text }: { text: string }) {
 export function McpConnect() {
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [error, setError] = useState("");
+  const [checkingNow, setCheckingNow] = useState(false);
 
-  useEffect(() => {
-    fetch("/api/mcp/status")
+  const loadStatus = () => {
+    setError("");
+    setCheckingNow(true);
+    return fetch("/api/mcp/status")
       .then((response) => {
         if (!response.ok) throw new Error("Could not read MCP status.");
         return response.json();
       })
-      .then(setStatus)
-      .catch((err) => setError(String(err)));
-  }, []);
+      .then((data) => setStatus(data))
+      .catch((err) => setError(String(err)))
+      .finally(() => setCheckingNow(false));
+  };
 
-  const checking = useMinLoading(!status && !error, 500);
+  useEffect(() => { loadStatus(); }, []);
+
+  const checking = useMinLoading(!status && !error && checkingNow);
   const url = status?.url || "http://localhost:8765/mcp";
   const list = useMemo(() => providers(status?.auth.env || "WRAITH_PAT"), [status?.auth.env]);
 
@@ -240,6 +267,7 @@ export function McpConnect() {
     <section className="panel mcp-panel">
       <div className="panel-head">
         <h2>Connect your agent</h2>
+        <button className="btn btn-small" type="button" onClick={loadStatus} disabled={checkingNow}>{checkingNow ? "Testing…" : "Test connection"}</button>
       </div>
       <p className="muted small mcp-intro">
         Wraith is driven by your own agent over MCP. Pick your provider, add the endpoint below, then ask the agent to
@@ -252,9 +280,17 @@ export function McpConnect() {
           <LogoLoader size={22} /> Checking MCP endpoint…
         </p>
       )}
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
       {status && !status.reachable && (
-        <div className="error">The MCP service is not reachable. Start it with the Compose stack.</div>
+        <div className="error mcp-unreachable" role="alert">
+          <div>
+            <strong>Your agents can&apos;t reach Wraith yet.</strong>
+            <p className="small" style={{ marginTop: ".25rem" }}>The MCP endpoint did not answer. Check that Wraith is running, then test the connection again. <a href={docsHref("mcp")} target="_blank" rel="noreferrer">Open the connection guide</a>.</p>
+          </div>
+          <button className="btn btn-small" type="button" onClick={loadStatus} disabled={checkingNow}>
+            {checkingNow ? "Testing…" : "Test connection"}
+          </button>
+        </div>
       )}
       {status && !status.secure && (
         <div className="error" role="alert">
@@ -265,7 +301,7 @@ export function McpConnect() {
 
       <div className="mcp-endpoint-row">
         <div>
-          <span className="eyebrow">Endpoint</span>
+          <span className="mcp-endpoint-label">Endpoint</span>
           <div className="mono mcp-endpoint">{url}</div>
         </div>
         <CopyButton text={url} />
@@ -304,7 +340,7 @@ export function McpConnect() {
         })}
       </div>
       <p className="small muted mcp-provider-foot">
-        Create a personal token in <Link href="/settings">Settings → Your MCP access tokens</Link> and use it as
+        Create a personal token in <Link href="/settings?panel=tokens">Settings → Your MCP access tokens</Link> and use it as
         <code>WRAITH_PAT</code> in these configs. The token inherits your role. Config formats change; if a field
         name differs, check your client&apos;s current MCP docs. Localhost is loopback-only; for remote access use
         the HTTPS setup in the MCP guide.
