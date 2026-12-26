@@ -89,19 +89,11 @@ export default function SourceDetail() {
   const saveRecipe = async () => {
     setBusy(true); setError(""); setStatus("");
     try {
-      const response = await api<any>(`/api/v1/sources/${id}`, {
+      await api<any>(`/api/v1/sources/${id}`, {
         method: "PATCH",
         body: JSON.stringify({ recipe, egress_mode: egressMode, proxy_selector: egressMode === "proxies" ? proxySelector : "", interval_minutes: Number(interval), enabled }),
       });
-      const next = response.source;
-      const nextDetail: Detail = {
-        ...detail,
-        source: next,
-        revisions: next.recipe !== baseline?.recipe
-          ? [{ revision: Math.max(0, ...(detail.revisions || []).map((r: any) => r.revision)) + 1, note: "Recipe updated", author: "operator", created_at: new Date().toISOString() }, ...(detail.revisions || [])]
-          : detail.revisions,
-      };
-      applyDetail(nextDetail);
+      await load();
       setStatus("Source saved as a new revision.");
     } catch (e) {
       setError(String(e));
@@ -150,6 +142,15 @@ export default function SourceDetail() {
             {enabled !== Boolean(detail.source.enabled) && <span className="badge amber">unsaved</span>}
           </div>
           <div className="docs-links"><a href={docsHref("extracting-fields")} target="_blank" rel="noreferrer">Recipe &amp; fields</a><a href={docsHref("team-and-access")} target="_blank" rel="noreferrer">Egress &amp; proxies</a></div>
+          <details className="context-help">
+            <summary>How recipes and egress work</summary>
+            <ul>
+              <li><strong>Recipe:</strong> a YAML/JSON list of steps that opens the base URL and extracts one item per matching element. <code>title</code>, <code>url</code>, <code>content</code> and <code>published</code> are core fields; any other field key is stored under <code>fields</code>.</li>
+              <li><strong>Egress:</strong> Tor is the default and fails closed. The proxy pool requires a matching enabled proxy and never falls back. Direct bypasses anonymity — confirm before saving.</li>
+              <li><strong>Revisions:</strong> saving a changed recipe or workflow appends a revision. Load an older revision into the editor and save to roll forward with a new revision; history is never overwritten.</li>
+              <li><strong>Samples:</strong> refresh a sample after editing the recipe so previews and the sample table use the new extraction.</li>
+            </ul>
+          </details>
         </div>
         <div className="row" style={{ flexWrap: "wrap" }}>
           <button className="btn" type="button" onClick={toggleEnabled} disabled={busy}>{enabled ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}{enabled ? "Pause" : "Enable"}</button>
@@ -221,7 +222,26 @@ export default function SourceDetail() {
           </section>
         </div>
         <aside className="stack">
-          <section className="panel"><div className="panel-head"><h2>Revisions</h2></div>{detail.revisions.map((rev) => <div className="revision" key={rev.revision}><span>v{rev.revision} · {rev.note}</span><span className="muted small">{formatDateTime(rev.created_at)}</span></div>)}</section>
+          <section className="panel">
+            <div className="panel-head"><h2>Revisions</h2><span className="panel-note">{detail.revisions.length} saved</span></div>
+            {detail.revisions.map((rev) => (
+              <div className="revision revision-row" key={rev.revision}>
+                <span><strong>v{rev.revision}</strong> · {rev.note}<span className="muted small revision-date">{rev.author} · {formatDateTime(rev.created_at)}</span></span>
+                <button
+                  className="btn btn-small"
+                  type="button"
+                  disabled={busy || rev.recipe === recipe}
+                  onClick={() => {
+                    if (dirty && !window.confirm(`Replace your unsaved recipe with v${rev.revision}?`)) return;
+                    setRecipe(rev.recipe);
+                    setStatus(`Loaded v${rev.revision} into the editor. Save to create a new revision.`);
+                  }}
+                >
+                  {rev.recipe === recipe ? "Loaded" : "Load"}
+                </button>
+              </div>
+            ))}
+          </section>
           <section className="panel"><div className="panel-head"><h2>Sample</h2></div>{detail.sample ? (<><p className="small">{countLabel(detail.sample.count, "item")}{detail.sample.route ? ` · captured via ${detail.sample.route}` : ""}</p>{detail.sample.created_at && <p className="hint">Captured {formatDateTime(detail.sample.created_at)}</p>}{detail.sample.warnings?.map((warning: string, i: number) => <p className="hint" key={i}>{warning}</p>)}</>) : <p className="muted small">No sample captured.</p>}</section>
           <section className="panel"><div className="panel-head"><h2>Danger zone</h2></div><p className="small muted">Deleting removes this source, its revisions, samples and stored items. Jobs referencing it lose the source.</p><button className="btn danger" type="button" onClick={() => setDeleteOpen(true)}><Trash2 size={14} aria-hidden="true" />Delete source</button></section>
         </aside>

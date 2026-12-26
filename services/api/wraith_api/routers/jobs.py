@@ -104,7 +104,7 @@ def register_job_routes(app: FastAPI) -> None:
         runs = session.scalars(select(Run).where(Run.job_id == job_id, Run.workspace_id == actor["workspace_id"]).order_by(Run.id.desc()).limit(10)).all()
         data = job_out(job, session)
         data["revisions"] = [
-            {"revision": rev.revision, "created_at": iso(rev.created_at), "note": rev.note, "author": rev.author}
+            {"revision": rev.revision, "created_at": iso(rev.created_at), "note": rev.note, "author": rev.author, "workflow": rev.workflow_yaml}
             for rev in revisions
         ]
         data["runs"] = [run_out(run, session) for run in runs]

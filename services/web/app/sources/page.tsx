@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { EgressBadge } from "@/components/EgressBadge";
 import { formatDate, formatInterval } from "@/lib/format";
+import { docsHref } from "@/lib/docs";
 import { useMinLoading } from "@/lib/useMinLoading";
 import { EmptyState, SkeletonTable } from "@/components/State";
 
@@ -44,7 +45,7 @@ export default function SourcesPage() {
   const clearFilters = () => { setQuery(""); setStatusFilter("all"); setEgressFilter("all"); };
   return (
     <>
-      <header className="page-head"><div><h1>Sources</h1><p>Recipes that collect items anonymously.</p></div><Link className="btn primary" href="/sources/new"><Plus size={14} strokeWidth={2} aria-hidden="true" />New source</Link></header>
+      <header className="page-head"><div><h1>Sources</h1><p>Recipes that collect items anonymously.</p><div className="docs-links"><a href={docsHref("extracting-fields")} target="_blank" rel="noreferrer">Extracting fields</a><a href={docsHref("team-and-access")} target="_blank" rel="noreferrer">Egress &amp; proxies</a></div></div><Link className="btn primary" href="/sources/new"><Plus size={14} strokeWidth={2} aria-hidden="true" />New source</Link></header>
       {error && <div className="error" role="alert">{error}</div>}
       {notice && <div className="success" role="status" aria-live="polite">{notice}</div>}
       <section className="panel">

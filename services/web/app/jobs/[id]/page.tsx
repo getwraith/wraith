@@ -132,11 +132,7 @@ export default function JobDetail() {
     setBusy(true); setError(""); setStatus("");
     try {
       await api(`/api/v1/jobs/${id}`, { method: "PATCH", body: JSON.stringify({ workflow }) });
-      setDetail((current: any) => ({
-        ...current,
-        workflow_yaml: workflow,
-        revisions: [{ revision: (current.revisions?.[0]?.revision ?? 0) + 1, note: "Workflow updated", author: "operator", created_at: new Date().toISOString() }, ...(current.revisions || [])],
-      }));
+      await load({ preserveDraft: true });
       setBaseline((current) => current ? { ...current, workflow } : current);
       setStatus("Workflow saved as a new revision.");
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
@@ -229,6 +225,15 @@ export default function JobDetail() {
           <section className="panel">
             <div className="panel-head"><h2>Workflow source</h2><span className="panel-note">{workflowDirty ? "Unsaved draft — preview uses this draft; Run now uses saved version" : `Saved · version ${savedVersion}`}</span></div>
             <div className="docs-links" style={{ marginBottom: ".6rem" }}><a href={docsHref("workflow-language")} target="_blank" rel="noreferrer">Workflow reference</a><a href={docsHref("entities")} target="_blank" rel="noreferrer">Runs &amp; data model</a></div>
+            <details className="context-help">
+              <summary>How workflows and previews work</summary>
+              <ul>
+                <li><strong>Steps:</strong> <code>filter</code> keeps items by condition, <code>set</code> reshapes fields, <code>dedupe</code> removes duplicates, <code>sort</code>/<code>limit</code> order and cap output, <code>condition</code> branches, and <code>python</code> runs sandboxed <code>transform(item, ctx)</code>.</li>
+                <li><strong>Expressions:</strong> Jinja templates can read <code>item.title</code>, <code>item.fields.*</code> and <code>inputs.*</code>. No imports, network or file access are allowed.</li>
+                <li><strong>Preview draft</strong> evaluates your unsaved editor text against cached samples. <strong>Run now</strong> executes the saved workflow revision. Save when the draft is ready.</li>
+                <li><strong>Delivery</strong> sends selected results to the checked channels after the run. Results are stored even without a channel; exports live on the results page.</li>
+              </ul>
+            </details>
             <div className="code-wrap"><CodeEditor value={workflow} onChange={setWorkflow} language="workflow" height="460px" ariaLabel={`Workflow YAML editor for ${detail.name}`} /></div>
             <div className="row" style={{ marginTop: ".8rem" }}>
               <button className="btn" type="button" onClick={saveWorkflow} disabled={busy || !workflowDirty}>{busy ? "Saving…" : workflowDirty ? "Save workflow" : "Saved"}</button>
@@ -297,9 +302,29 @@ export default function JobDetail() {
               } catch (e) { setError(String(e)); } finally { setBusy(false); }
             }} />
           </section>
-          <section className="panel"><div className="panel-head"><h2>Revisions</h2></div>{detail.revisions?.map((rev: any) => <div className="revision" key={rev.revision}><span>v{rev.revision} · {rev.note}</span><span className="muted small">{formatDateTime(rev.created_at)}</span></div>)}</section>
           <section className="panel">
-            <div className="panel-head"><h2>Delivery</h2><span className="panel-note">{countLabel(selectedChannels.length, "channel")}</span></div>
+            <div className="panel-head"><h2>Revisions</h2><span className="panel-note">{detail.revisions?.length || 0} saved</span></div>
+            {detail.revisions?.map((rev: any) => (
+              <div className="revision revision-row" key={rev.revision}>
+                <span><strong>v{rev.revision}</strong> · {rev.note}<span className="muted small revision-date">{rev.author} · {formatDateTime(rev.created_at)}</span></span>
+                <button
+                  className="btn btn-small"
+                  type="button"
+                  disabled={busy || rev.workflow === workflow}
+                  onClick={() => {
+                    if (dirty && !window.confirm(`Replace your unsaved job changes with workflow v${rev.revision}?`)) return;
+                    setWorkflow(rev.workflow || "");
+                    setPreview(null);
+                    setStatus(`Loaded v${rev.revision} into the editor. Save to create a new revision.`);
+                  }}
+                >
+                  {rev.workflow === workflow ? "Loaded" : "Load"}
+                </button>
+              </div>
+            ))}
+          </section>
+          <section className="panel">
+            <div className="panel-head"><h2>Delivery channels</h2><span className="panel-note">{countLabel(selectedChannels.length, "channel")}</span></div>
             {channels.length === 0 ? <p className="muted small">No channels. <a href="/channels">Create one.</a></p> : channels.map((channel) => <label key={channel.id} className="check-row"><input type="checkbox" checked={selectedChannels.includes(channel.id)} onChange={(e) => setSelectedChannels(e.target.checked ? [...selectedChannels, channel.id] : selectedChannels.filter((cid) => cid !== channel.id))} /><span>{channel.name} <span className="small muted">({channel.type})</span></span></label>)}
             <button className="btn btn-small" style={{ marginTop: ".5rem" }} type="button" onClick={saveChannels} disabled={busy || !channelsDirty}>{channelsDirty ? "Save channels" : "Channels saved"}</button>
             <p className="muted small" style={{ marginTop: ".5rem" }}>Delivery timing: {dispatchLabel}.</p>

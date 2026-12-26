@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Tabs } from "@/components/Tabs";
 import { api } from "@/lib/api";
 import { countLabel, formatDateTime } from "@/lib/format";
+import { docsHref } from "@/lib/docs";
 import { useMinLoading } from "@/lib/useMinLoading";
 import { EmptyState, SkeletonTable } from "@/components/State";
 
@@ -51,7 +52,8 @@ export default function RunsPage() {
   };
   return (
     <>
-      <header className="page-head"><div><h1>Runs</h1><p>Run history for source refreshes and jobs. Inspect status and counts, or export runs for offline analysis.</p></div>
+      <header className="page-head"><div><h1>Runs</h1><p>Run history for source refreshes and jobs. Inspect status and counts, or export runs for offline analysis.</p><div className="docs-links"><a href={docsHref("entities")} target="_blank" rel="noreferrer">Runs &amp; data model</a><a href={docsHref("workflow-language")} target="_blank" rel="noreferrer">Workflows</a></div>
+          <details className="context-help"><summary>How runs are recorded</summary><ul><li>Source runs record a refresh or sample capture; job runs evaluate a workflow and may deliver selected results.</li><li>Found counts every item seen, selected counts workflow output, and delivered counts successful channel deliveries.</li><li>Retrying or rerunning creates or reuses history; use the Results tab for stored rows and exports.</li></ul></details></div>
         <div className="row">
           <a className="btn" href={`/api/v1/runs/export?format=csv`}><Download size={14} strokeWidth={2} aria-hidden="true" />Export CSV</a>
           <a className="btn" href={`/api/v1/runs/export?format=json`}><Download size={14} strokeWidth={2} aria-hidden="true" />Export JSON</a>

@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
+import { docsHref } from "@/lib/docs";
 import { Check, Copy, Pencil, Plus, RotateCw, Trash2, X } from "lucide-react";
 import { useMinLoading } from "@/lib/useMinLoading";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -267,14 +268,14 @@ export default function ChannelsPage() {
   return (
     <>
       <header className="page-head">
-        <div><h1>Delivery</h1><p>Secure destinations for job results, with signed webhooks, health checks and delivery history.</p></div>
+        <div><h1>Delivery</h1><p>Secure destinations for job results, with signed webhooks, health checks and delivery history.</p><div className="docs-links"><a href={docsHref("delivery")} target="_blank" rel="noreferrer">Channels &amp; delivery guide</a><a href={docsHref("mcp")} target="_blank" rel="noreferrer">Delivery via MCP</a></div></div>
         <button className="btn" type="button" onClick={load}><RotateCw size={14} strokeWidth={2} aria-hidden="true" />Refresh</button>
       </header>
       {error && <div className="error" role="alert">{error}</div>}
       {status && <div className="success" role="status" aria-live="polite">{status}</div>}
 
       <div className="channel-overview">
-        <div className="channel-stat"><span className="stat-label">Destinations</span><strong>{channels.length}</strong><span className="small muted">{active} enabled</span></div>
+        <div className="channel-stat"><span className="stat-label">Channels</span><strong>{channels.length}</strong><span className="small muted">{active} enabled</span></div>
         <div className="channel-stat"><span className="stat-label">Needs attention</span><strong className={unhealthy ? "tone-red" : ""}>{unhealthy}</strong><span className="small muted">failed deliveries in recent history</span></div>
         <div className="channel-stat"><span className="stat-label">Delivery safety</span><strong className="stat-icon">HTTPS only</strong><span className="small muted">secrets encrypted at rest · HMAC signatures</span></div>
       </div>
@@ -282,7 +283,7 @@ export default function ChannelsPage() {
       <div className="workspace channel-workspace">
         <div className="stack">
           <section className="panel">
-            <div className="panel-head"><h2>Destinations</h2><span className="panel-note">{channels.length} configured</span></div>
+            <div className="panel-head"><h2>Delivery channels</h2><span className="panel-note">{channels.length} configured</span></div>
             {showLoading ? <SkeletonTable label="Loading destinations…" rows={4} cols={5} /> : channels.length === 0 ? (
               <EmptyState icon="inbox-color" title="No delivery channels yet" compact>
                 Add a signed webhook, Slack or Discord destination. Results are still stored and exportable without a channel.
