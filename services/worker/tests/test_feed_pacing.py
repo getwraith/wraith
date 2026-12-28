@@ -196,15 +196,21 @@ def test_feed_extractor_rejects_invalid_or_unsafe_xml_cleanly():
             run_feed({"name": "Bad", "base_url": "https://example.com/"}, script, _Egress(lambda *a: _Response(payload, "https://example.com/feed.xml")))
 
 
-def test_arxiv_example_recipe_is_valid():
+def test_example_recipes_are_valid():
     from pathlib import Path
 
-    example = Path(__file__).resolve().parents[3] / "examples" / "arxiv-source.yaml"
-    script, errors = validate_script(example.read_text())
+    examples_dir = Path(__file__).resolve().parents[3] / "examples"
+    examples = sorted(examples_dir.glob("*.yaml"))
+    assert len(examples) >= 5
+    for example in examples:
+        script, errors = validate_script(example.read_text())
+        assert errors == [], (example.name, errors)
+        assert script.get("files"), example.name
+    arxiv_script, errors = validate_script((examples_dir / "arxiv-source.yaml").read_text())
     assert errors == []
-    assert script["extractor"] == "feed"
-    assert script["throttle"]["min_interval_seconds"] == 3.0
-    assert script["files"]["include"] == ["**/*.tex"]
+    assert arxiv_script["extractor"] == "feed"
+    assert arxiv_script["throttle"]["min_interval_seconds"] == 3.0
+    assert arxiv_script["files"]["include"] == ["**/*.tex"]
 
 
 def test_recipe_validation_reports_unknown_options_and_clamps_throttle():

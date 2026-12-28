@@ -56,8 +56,21 @@ ignoring escaped `%`, verbatim-like environments, inline `\verb` and tooling
 directives. It does not classify comments; filter for TODOs or review notes in
 a workflow step so operators can tune it.
 
-A complete arXiv configuration using only these generic features is in
-[`examples/arxiv-source.yaml`](../../examples/arxiv-source.yaml). Scheduled runs use
+Live-tested example configurations for different sources and archive formats:
+
+- [`examples/arxiv-source.yaml`](../../examples/arxiv-source.yaml) — Atom feed + tar.gz source bundle + `tex_comments`
+- [`examples/gnu-hello-targz.yaml`](../../examples/gnu-hello-targz.yaml) — HTTP directory listing + tar.gz with merged files/README
+- [`examples/github-zipball.yaml`](../../examples/github-zipball.yaml) — JSON API + redirected zipball
+- [`examples/cran-packages-gz.yaml`](../../examples/cran-packages-gz.yaml) — HTTP listing + single gzip plain text
+- [`examples/rfc-plaintext.yaml`](../../examples/rfc-plaintext.yaml) — JSON discovery + plain UTF-8 text
+
+For HTTP listings whose item URL is the archive/file itself, set
+`extract.follow: false` so the HTTP engine does not also parse the binary as an
+article. Tune archive limits for the source (for example, real arXiv bundles
+often include figures, so the example raises the compressed/total envelope while
+keeping selected `.tex` limits tight; check `EGRESS_MAX_BYTES`, default 25 MB).
+
+Scheduled runs use
 `WRAITH_RUN_TIMEOUT_SECONDS` (default `1800`; `0` disables the timeout) so a
 paced source is not cut off mid-run.
 

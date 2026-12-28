@@ -1,0 +1,26 @@
+# Live-tested against the GitHub JSON API -> repository zipball redirect ->
+# README file inside the zip. Redirect hops are paced by the source throttle.
+json:
+  url: "https://api.github.com/repos/octocat/Hello-World"
+  items: ""
+  fields:
+    title: "name"
+    content: "description"
+    url: "html_url"
+    default_branch: "default_branch"
+  max_items: 1
+
+throttle:
+  min_interval_seconds: 1
+  max_concurrency: 1
+  max_requests_per_run: 20
+
+files:
+  url: "https://github.com/octocat/Hello-World/archive/refs/heads/{default_branch}.zip"
+  include: ["**/*"]
+  mode: merge
+  content: {}
+  scan: true
+  max_archive_bytes: 5000000
+  max_uncompressed_bytes: 5000000
+  max_members: 500

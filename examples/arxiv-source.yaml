@@ -42,9 +42,12 @@ files:
     options:
       ignore_separators: true
       max_comments: 200
-  max_archive_bytes: 20000000
-  max_uncompressed_bytes: 2000000
-  max_file_bytes: 2000000
+  # Real arXiv bundles often carry figures alongside the .tex files. Raise the
+  # compressed/total envelope accordingly while keeping selected .tex limits
+  # tight; check the instance EGRESS_MAX_BYTES ceiling as well (default 25 MB).
+  max_archive_bytes: 30000000
+  max_uncompressed_bytes: 50000000
+  max_file_bytes: 5000000
   max_members: 500
   max_files: 25
   max_output_chars: 100000

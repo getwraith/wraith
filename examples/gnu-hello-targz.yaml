@@ -1,0 +1,31 @@
+# Live-tested on https://ftp.gnu.org/gnu/hello/ (HTTP directory listing ->
+# tar.gz archive -> merged README and NEWS text).
+steps:
+  - goto: "https://ftp.gnu.org/gnu/hello/"
+
+extract:
+  item: "a[href$='.tar.gz']"
+  fields:
+    title: ":scope"
+    url:
+      from: ":scope"
+      attribute: href
+      transforms: [absolute_url]
+  # The item URL is the archive itself; don't also parse it as an HTML article.
+  follow: false
+  max_items: 1
+
+throttle:
+  min_interval_seconds: 1
+  max_concurrency: 1
+  max_requests_per_run: 20
+
+files:
+  url: "{url}"
+  include: ["**/README", "**/NEWS"]
+  mode: merge
+  content: {}
+  scan: true
+  max_archive_bytes: 5000000
+  max_uncompressed_bytes: 5000000
+  max_members: 500
