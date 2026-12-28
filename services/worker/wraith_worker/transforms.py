@@ -39,16 +39,22 @@ def transform_names() -> List[str]:
 
 
 def apply_transforms(
-    value: str, names: Optional[List[str]], base_url: str = ""
+    value: str,
+    names: Optional[List[str]],
+    base_url: str = "",
+    context: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Apply named transforms in order; unknown names are ignored."""
     result = "" if value is None else str(value)
+    transform_context = {"base_url": base_url}
+    if context:
+        transform_context.update(context)
     for name in names or []:
         fn = TRANSFORMS.get(name)
         if fn is None:
             continue
         try:
-            result = fn(result, {"base_url": base_url})
+            result = fn(result, transform_context)
         except Exception:  # a bad transform must not break extraction
             continue
     return result
@@ -114,6 +120,14 @@ def _date(value: str, context: Dict[str, Any]) -> str:
         return datetime.datetime.fromisoformat(candidate).date().isoformat()
     except ValueError:
         pass
+    try:
+        from email.utils import parsedate_to_datetime
+
+        parsed = parsedate_to_datetime(text)
+        if parsed is not None:
+            return parsed.date().isoformat()
+    except Exception:
+        pass
     # Strip a trailing time from "10 december 2026 14:00".
     for fmt in _DATE_FORMATS:
         try:
@@ -176,6 +190,122 @@ def _numbers(value: str, context: Dict[str, Any]) -> str:
     return normalized
 
 
+_VERBATIM_ENVS = ("verbatim", "verbatim*", "Verbatim", "lstlisting", "minted", "alltt")
+_VERB_BEGIN_RE = re.compile(r"\\begin\{(" + "|".join(re.escape(env) for env in _VERBATIM_ENVS) + r")\}")
+_VERB_END_RE = re.compile(r"\\end\{(" + "|".join(re.escape(env) for env in _VERBATIM_ENVS) + r")\}")
+_TEX_DIRECTIVE_RE = re.compile(r"^(?:!TEX\b|!BIB\b|-\*-)", re.IGNORECASE)
+_TEX_SEPARATOR_RE = re.compile(r"^[-=_*~#.\s]{2,}$")
+
+
+def _mask_tex_verb(line: str) -> str:
+    """Replace inline ``\\verb|...|`` spans with spaces (preserving positions)."""
+    chars = list(line)
+    i = 0
+    length = len(chars)
+    while i < length:
+        if line.startswith("\\verb", i):
+            backslashes = 0
+            k = i - 1
+            while k >= 0 and line[k] == "\\":
+                backslashes += 1
+                k -= 1
+            if backslashes % 2:
+                i += 1
+                continue
+            j = i + 5
+            if j < length and line[j] == "*":
+                j += 1
+            if j < length and not line[j].isalpha() and not line[j].isspace():
+                delimiter = line[j]
+                end = line.find(delimiter, j + 1)
+                if end == -1:
+                    end = length - 1
+                for pos in range(i, end + 1):
+                    chars[pos] = " "
+                i = end + 1
+                continue
+        i += 1
+    return "".join(chars)
+
+
+def _tex_comment_index(line: str) -> Optional[int]:
+    masked = _mask_tex_verb(line)
+    for index, char in enumerate(masked):
+        if char != "%":
+            continue
+        backslashes = 0
+        pos = index - 1
+        while pos >= 0 and masked[pos] == "\\":
+            backslashes += 1
+            pos -= 1
+        if backslashes % 2 == 0:
+            return index
+    return None
+
+
+def extract_tex_comments(
+    value: str,
+    *,
+    filename: Optional[str] = None,
+    ignore_separators: bool = True,
+    max_comments: int = 200,
+    max_chars: int = 20_000,
+) -> str:
+    """Extract TeX ``%`` comments with optional ``file.tex:line:`` references."""
+    text = "" if value is None else str(value)
+    out: List[str] = []
+    verbatim_env: Optional[str] = None
+    for line_no, line in enumerate(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), start=1):
+        if verbatim_env is not None:
+            if _VERB_END_RE.search(line):
+                verbatim_env = None
+            continue
+        comment_index = _tex_comment_index(line)
+        begin = _VERB_BEGIN_RE.search(line)
+        if begin is not None and (comment_index is None or begin.start() < comment_index):
+            env_name = begin.group(1)
+            if not _VERB_END_RE.search(line, begin.end()):
+                verbatim_env = env_name
+            continue
+        if comment_index is None:
+            continue
+        comment = re.sub(r"^[%\s]+", "", line[comment_index + 1 :]).strip()
+        if not comment:
+            continue
+        if _TEX_DIRECTIVE_RE.match(comment):
+            continue
+        if ignore_separators and _TEX_SEPARATOR_RE.match(comment):
+            continue
+        prefix = f"{filename}:{line_no}: " if filename else f"{line_no}: "
+        out.append(prefix + comment)
+        if len(out) >= max_comments:
+            break
+    joined = "\n".join(out)
+    if max_chars > 0 and len(joined) > max_chars:
+        joined = joined[:max_chars]
+    return joined
+
+
+def _tex_comments(value: str, context: Dict[str, Any]) -> str:
+    options = context or {}
+    filename = options.get("filename")
+    try:
+        max_comments = max(1, min(int(options.get("max_comments", 200)), 10_000))
+    except (TypeError, ValueError):
+        max_comments = 200
+    try:
+        max_chars = max(1, min(int(options.get("max_chars", 20_000)), 1_000_000))
+    except (TypeError, ValueError):
+        max_chars = 20_000
+    return extract_tex_comments(
+        value,
+        filename=str(filename) if filename else None,
+        ignore_separators=bool(options.get("ignore_separators", True)),
+        max_comments=max_comments,
+        max_chars=max_chars,
+    )
+
+
 for _name, _fn in (
     ("trim", _trim),
     ("collapse_whitespace", _collapse),
@@ -188,5 +318,6 @@ for _name, _fn in (
     ("date_iso", _date),
     ("location", lambda value, context: normalize_location(value)),
     ("number", _numbers),
+    ("tex_comments", _tex_comments),
 ):
     register_transform(_name, _fn)

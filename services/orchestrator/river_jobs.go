@@ -73,7 +73,17 @@ func (a *APIClient) post(ctx context.Context, path string, payload any) (map[str
 
 type RunWorker struct {
 	river.WorkerDefaults[RunArgs]
-	API *APIClient
+	API             *APIClient
+	TimeoutDuration time.Duration
+}
+
+// Timeout lets slower paced sources finish without being cut off by a short
+// default worker timeout. Configure with WRAITH_RUN_TIMEOUT_SECONDS.
+func (w *RunWorker) Timeout(_ *river.Job[RunArgs]) time.Duration {
+	if w.TimeoutDuration <= 0 {
+		return -1
+	}
+	return w.TimeoutDuration
 }
 
 func (w *RunWorker) Work(ctx context.Context, job *river.Job[RunArgs]) error {

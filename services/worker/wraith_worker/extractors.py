@@ -58,6 +58,8 @@ def detect_extractor(site: Dict, script: Dict) -> str:
     explicit = str(script.get("extractor") or "").strip().lower()
     if explicit:
         return explicit
+    if "feed" in script:
+        return "feed"
     if "sitemap" in script:
         return "sitemap"
     if "json" in script:

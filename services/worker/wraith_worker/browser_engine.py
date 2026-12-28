@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -12,6 +13,7 @@ from wraith_worker.browser_runtime import context_options, launch_args, load_syn
 from wraith_worker.errors import RunResult, ScrapeError, ScriptError
 from wraith_worker.extraction import _build_document, _finalise_field, _resolve
 from wraith_worker.jsonld import extract_jsonld
+from wraith_worker.pacing import paced_egress
 from wraith_worker.safe_fetch import install_browser_guard, validate_worker_url
 from wraith_core.security import UnsafeTargetError
 
@@ -85,7 +87,13 @@ BROWSER_EXTRACT_JS = r"""
 """
 
 
+def _request_slot(egress: Any):
+    slot = getattr(egress, "request_slot", None)
+    return slot() if callable(slot) else nullcontext()
+
+
 def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
+    egress = paced_egress(egress, script)
     try:
         sync_playwright, stealth = load_sync_playwright()
     except ImportError as exc:  # pragma: no cover - deployment dependent
@@ -139,11 +147,12 @@ def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
                     goto_error = None
                     for attempt in range(1, 4):
                         try:
-                            navigation_response = page.goto(
-                                current_url,
-                                wait_until=step.get("wait_until", "domcontentloaded"),
-                                timeout=step.get("timeout_ms", 30000),
-                            )
+                            with _request_slot(egress):
+                                navigation_response = page.goto(
+                                    current_url,
+                                    wait_until=step.get("wait_until", "domcontentloaded"),
+                                    timeout=step.get("timeout_ms", 30000),
+                                )
                             goto_error = None
                             if navigation_response is not None:
                                 try:
@@ -193,9 +202,10 @@ def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
                         ) from exc
                 elif action == "click":
                     try:
-                        page.click(
-                            step["selector"], timeout=step.get("timeout_ms", 15000)
-                        )
+                        with _request_slot(egress):
+                            page.click(
+                                step["selector"], timeout=step.get("timeout_ms", 15000)
+                            )
                         page.wait_for_load_state("domcontentloaded", timeout=15000)
                     except Exception as exc:
                         if not step.get("optional"):
@@ -256,7 +266,8 @@ def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
                     control = page.locator(paginate["next"]).first
                     if not control.is_visible(timeout=500) or control.is_disabled(timeout=500):
                         break
-                    control.click(timeout=3000)
+                    with _request_slot(egress):
+                        control.click(timeout=3000)
                     page.wait_for_timeout(paginate.get("wait_ms", 600))
                     try:
                         page.wait_for_load_state("domcontentloaded", timeout=5000)
@@ -304,11 +315,12 @@ def run_browser(site: dict, script: dict, egress: EgressClient) -> RunResult:
                 if extract.get("follow") and values.get("url"):
                     try:
                         values["url"] = validate_worker_url(values["url"], egress, base=page.url)
-                        page.goto(
-                            values["url"],
-                            wait_until="domcontentloaded",
-                            timeout=30000,
-                        )
+                        with _request_slot(egress):
+                            page.goto(
+                                values["url"],
+                                wait_until="domcontentloaded",
+                                timeout=30000,
+                            )
                         article_values = page.evaluate(
                             BROWSER_EXTRACT_JS,
                             {

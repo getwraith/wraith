@@ -22,12 +22,13 @@ import (
 )
 
 type Settings struct {
-	DatabaseURL   string
-	APIURL        string
-	InternalToken string
-	HTTPPort      string
-	ScanSeconds   int
-	RelaySeconds  int
+	DatabaseURL       string
+	APIURL            string
+	InternalToken     string
+	HTTPPort          string
+	ScanSeconds       int
+	RelaySeconds      int
+	RunTimeoutSeconds int
 }
 
 func env(key, fallback string) string {
@@ -47,12 +48,13 @@ func envInt(key string, fallback int) int {
 
 func loadSettings() Settings {
 	return Settings{
-		DatabaseURL:   env("WRAITH_DATABASE_URL", "postgres://wraith:wraith@postgres:5432/wraith?sslmode=disable"),
-		APIURL:        env("WRAITH_API_INTERNAL_URL", "http://api:8000"),
-		InternalToken: env("WRAITH_INTERNAL_TOKEN", ""),
-		HTTPPort:      env("WRAITH_ORCHESTRATOR_PORT", "8080"),
-		ScanSeconds:   envInt("WRAITH_SCAN_SECONDS", 15),
-		RelaySeconds:  envInt("WRAITH_RELAY_SECONDS", 2),
+		DatabaseURL:       env("WRAITH_DATABASE_URL", "postgres://wraith:wraith@postgres:5432/wraith?sslmode=disable"),
+		APIURL:            env("WRAITH_API_INTERNAL_URL", "http://api:8000"),
+		InternalToken:     env("WRAITH_INTERNAL_TOKEN", ""),
+		HTTPPort:          env("WRAITH_ORCHESTRATOR_PORT", "8080"),
+		ScanSeconds:       envInt("WRAITH_SCAN_SECONDS", 15),
+		RelaySeconds:      envInt("WRAITH_RELAY_SECONDS", 2),
+		RunTimeoutSeconds: envInt("WRAITH_RUN_TIMEOUT_SECONDS", 1800),
 	}
 }
 
@@ -86,7 +88,10 @@ func main() {
 
 	workers := river.NewWorkers()
 	api := &APIClient{BaseURL: settings.APIURL, Token: settings.InternalToken}
-	river.AddWorker(workers, &RunWorker{API: api})
+	river.AddWorker(workers, &RunWorker{
+		API:             api,
+		TimeoutDuration: time.Duration(settings.RunTimeoutSeconds) * time.Second,
+	})
 	river.AddWorker(workers, &DeliveryWorker{API: api})
 	river.AddWorker(workers, &RelayWorker{Pool: pool})
 	river.AddWorker(workers, &ScanWorker{Pool: pool})
