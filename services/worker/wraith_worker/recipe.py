@@ -109,13 +109,28 @@ def _bounded_number(
     return number
 
 
+def _validate_regex(raw: Any, label: str, errors: List[str]) -> Optional[str]:
+    if not isinstance(raw, str) or not raw.strip():
+        errors.append(f"`{label}` must be a non-empty regular expression.")
+        return None
+    try:
+        re.compile(raw)
+    except re.error:
+        errors.append(f"`{label}` is not a valid regular expression.")
+        return None
+    return raw
+
+
 def _transform_options(value: Any, label: str, errors: List[str]) -> Dict[str, Any]:
     if value is None:
         return {}
     if not isinstance(value, dict):
         errors.append(f"`{label}.options` must be an object.")
         return {}
-    allowed = ("ignore_separators", "max_comments", "max_chars")
+    allowed = (
+        "pattern", "group", "ignore_blocks", "ignore_inline", "strip",
+        "trim", "ignore_empty", "skip", "max_matches", "max_chars", "prefix",
+    )
     normalized: Dict[str, Any] = {}
     for key, raw in value.items():
         if key not in allowed:
@@ -123,21 +138,95 @@ def _transform_options(value: Any, label: str, errors: List[str]) -> Dict[str, A
                 f"`{label}.options`: unknown option {key!r}; use one of {', '.join(allowed)}."
             )
             continue
-        if key == "ignore_separators":
+        if key == "pattern":
+            pattern = _validate_regex(raw, f"{label}.options.pattern", errors)
+            if pattern is not None:
+                normalized[key] = pattern
+        elif key == "group":
+            if isinstance(raw, bool):
+                errors.append(f"`{label}.options.group` must be a number or group name.")
+            elif isinstance(raw, int):
+                if raw < 0 or raw > 20:
+                    errors.append(f"`{label}.options.group` must be between 0 and 20.")
+                else:
+                    normalized[key] = raw
+            elif isinstance(raw, str) and raw.strip():
+                normalized[key] = raw.strip()
+            else:
+                errors.append(f"`{label}.options.group` must be a number or group name.")
+        elif key == "ignore_blocks":
+            if not isinstance(raw, list):
+                errors.append(f"`{label}.options.ignore_blocks` must be a list.")
+                continue
+            blocks = []
+            for index, block in enumerate(raw):
+                block_label = f"{label}.options.ignore_blocks[{index}]"
+                if not isinstance(block, dict):
+                    errors.append(f"`{block_label}` must be an object with start/end regexes.")
+                    continue
+                for block_key in block:
+                    if block_key not in ("start", "end"):
+                        errors.append(
+                            f"`{block_label}`: unknown option {block_key!r}; use start and end."
+                        )
+                start_re = _validate_regex(block.get("start"), f"{block_label}.start", errors)
+                end_re = _validate_regex(block.get("end"), f"{block_label}.end", errors)
+                if start_re is not None and end_re is not None:
+                    blocks.append({"start": start_re, "end": end_re})
+            normalized[key] = blocks
+        elif key in ("ignore_inline", "skip"):
+            if isinstance(raw, str):
+                raw = [raw]
+            if not isinstance(raw, list):
+                errors.append(f"`{label}.options.{key}` must be a string or list of regexes.")
+                continue
+            patterns = []
+            for index, item in enumerate(raw):
+                pattern = _validate_regex(item, f"{label}.options.{key}[{index}]", errors)
+                if pattern is not None:
+                    patterns.append(pattern)
+            normalized[key] = patterns
+        elif key == "strip":
+            if raw is None:
+                normalized[key] = None
+            else:
+                pattern = _validate_regex(raw, f"{label}.options.strip", errors)
+                if pattern is not None:
+                    normalized[key] = pattern
+        elif key in ("trim", "ignore_empty"):
             if not isinstance(raw, bool):
-                errors.append(f"`{label}.options.ignore_separators` must be true or false.")
+                errors.append(f"`{label}.options.{key}` must be true or false.")
             else:
                 normalized[key] = raw
-        elif key == "max_comments":
-            number = _bounded_number(raw, f"{label}.options.max_comments", errors, minimum=1, maximum=10000, integer=True)
+        elif key in ("max_matches", "max_chars"):
+            maximum = 100_000 if key == "max_matches" else 1_000_000
+            number = _bounded_number(
+                raw, f"{label}.options.{key}", errors,
+                minimum=1, maximum=maximum, integer=True,
+            )
             if number is not None:
                 normalized[key] = number
-        elif key == "max_chars":
-            number = _bounded_number(raw, f"{label}.options.max_chars", errors, minimum=1, maximum=1_000_000, integer=True)
-            if number is not None:
-                normalized[key] = number
+        elif key == "prefix":
+            if not isinstance(raw, str) or len(raw) > 500:
+                errors.append(f"`{label}.options.prefix` must be a string of at most 500 characters.")
+            else:
+                normalized[key] = raw
+    if "pattern" in normalized and "group" in normalized:
+        try:
+            compiled = re.compile(normalized["pattern"])
+            group = normalized["group"]
+            if isinstance(group, str):
+                if group not in compiled.groupindex:
+                    errors.append(
+                        f"`{label}.options.group`: regex has no named group {group!r}."
+                    )
+            elif group > compiled.groups:
+                errors.append(
+                    f"`{label}.options.group`: regex has only {compiled.groups} capture group(s)."
+                )
+        except re.error:
+            pass
     return normalized
-
 
 def _normalise_transform_spec(
     value: Any,
@@ -196,9 +285,14 @@ def _normalise_transform_spec(
         names.append(name)
     if not names and not allow_empty:
         errors.append(f"`{label}` needs at least one transform.")
+    normalized_options = _transform_options(options, label, errors)
+    if normalized_options and "extract_lines" not in names:
+        errors.append(f"`{label}.options` is only supported by extract_lines.")
+    if "extract_lines" in names and "pattern" not in normalized_options:
+        errors.append(f"`{label}.options.pattern` is required for extract_lines.")
     return {
         "transforms": names,
-        "options": _transform_options(options, label, errors),
+        "options": normalized_options,
     }
 
 
@@ -402,6 +496,7 @@ def _normalise_feed_field(value: Any, label: str) -> Tuple[dict, List[str]]:
     specs: List[str] = []
     attribute: Optional[str] = None
     raw_transforms: Any = []
+    options: Any = None
     if isinstance(value, str):
         specs = [value]
     elif isinstance(value, list):
@@ -433,8 +528,6 @@ def _normalise_feed_field(value: Any, label: str) -> Tuple[dict, List[str]]:
         attribute = value.get("attribute", value.get("attr"))
         raw_transforms = value.get("transforms", value.get("transform") or [])
         options = value.get("options")
-        if "options" in value:
-            field["options"] = _transform_options(options, label, errors)
         field["regex"] = str(value["regex"]) if value.get("regex") else None
         if field["regex"]:
             try:
@@ -464,6 +557,13 @@ def _normalise_feed_field(value: Any, label: str) -> Tuple[dict, List[str]]:
             )
         else:
             field["transforms"].append(str(name))
+    if options is not None:
+        normalized_options = _transform_options(options, label, errors)
+        if normalized_options and "extract_lines" not in field["transforms"]:
+            errors.append(f"`{label}.options` is only supported by extract_lines.")
+        if "extract_lines" in field["transforms"] and "pattern" not in normalized_options:
+            errors.append(f"`{label}.options.pattern` is required for extract_lines.")
+        field["options"] = normalized_options
 
     parsed = []
     for spec in specs:

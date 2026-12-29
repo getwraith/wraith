@@ -13,6 +13,28 @@ from wraith_worker.files import apply_files_stage
 from wraith_worker.extract import ScrapedDocument
 
 
+TEX_EXTRACT_OPTIONS = {
+    "pattern": r"(?:^|[^\\])(?:\\\\)*%(?P<value>.*)$",
+    "group": "value",
+    "ignore_blocks": [
+        {
+            "start": r"\\begin\{(verbatim\*?|Verbatim|lstlisting|minted|alltt)\}",
+            "end": r"\\end\{(verbatim\*?|Verbatim|lstlisting|minted|alltt)\}",
+        }
+    ],
+    "ignore_inline": [r"(?<!\\)\\verb\*?([^\sA-Za-z])(.*?)\1"],
+    "strip": r"^[%\s]+",
+    "trim": True,
+    "skip": [
+        r"^(?:!TEX\b|!BIB\b|-\*-)",
+        r"^[-=_*~#.\s]{2,}$",
+    ],
+    "ignore_empty": True,
+    "max_matches": 200,
+    "max_chars": 20_000,
+}
+
+
 def _zip(entries):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:

@@ -10,7 +10,7 @@ from wraith_core.errors import public_error
 from wraith_worker.archive import ArchiveFile, ArchiveLimits, matches_glob, read_archive
 from wraith_worker.extraction import _raise
 from wraith_worker.safe_fetch import safe_get, validate_worker_url
-from wraith_worker.transforms import apply_transforms
+from wraith_worker.transforms import apply_transforms, is_preformatted_transform
 
 
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_.-]*)\}")
@@ -111,8 +111,8 @@ def _render_files(
             outputs.append((selected.name, rendered))
     if not outputs:
         return ""
-    if "tex_comments" in transforms:
-        # tex_comments already prefixes lines with file.tex:line: references.
+    if any(is_preformatted_transform(name) for name in transforms):
+        # Line extractors already prefix each line with filename:line references.
         joined = "\n".join(rendered for _, rendered in outputs)
     else:
         multiple = len(outputs) > 1

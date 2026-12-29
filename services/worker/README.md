@@ -4,7 +4,7 @@ Python scraping, extraction, workflow execution and delivery code used by the AP
 service (there is no separate worker container). It owns:
 
 - recipe validation and HTML/JSON/sitemap/feed engines,
-- safe in-memory archive, document (Office/OpenDocument/EPUB/PDF) and structured-text following with TeX comment extraction,
+- safe in-memory archive, document (Office/OpenDocument/EPUB/PDF) and structured-text following with a generic file line/extraction transformer,
 - per-source request pacing (interval, concurrency and request budget),
 - stealth browser engine (Patchright), consent dismissal and page inspection,
 - executor/persistence for source samples and job runs,
@@ -28,7 +28,7 @@ executable/script formats, OLE/active PDFs, nested archives or the EICAR test
 signature. This is a lightweight heuristic, not an antivirus guarantee; set
 `scan: false` only when an operator accepts that risk. Selected files can be
 merged into `content` or exposed as named `fields`, with any registered
-transform (including `tex_comments`).
+transform (including `extract_lines`).
 
 ```yaml
 extractor: feed
@@ -51,15 +51,23 @@ files:
   exclude: ["**/.*"]
   mode: merge
   content:
-    transform: tex_comments
+    transform: extract_lines
+    options:
+      pattern: '(?P<value>.*)$'
+      group: value
   max_archive_bytes: 20000000
   max_uncompressed_bytes: 2000000
 ```
 
-`tex_comments` extracts real TeX comments with `file.tex:<line>:` references,
-ignoring escaped `%`, verbatim-like environments, inline `\verb` and tooling
-directives. It does not classify comments; filter for TODOs or review notes in
-a workflow step so operators can tune it.
+`extract_lines` is a generic per-line regex transformer: it returns
+`filename:line: value` references (or `line: value` when no filename is
+available) and supports `pattern`, `group`, `ignore_blocks`, `ignore_inline`,
+`strip`, `skip`, `trim`, `ignore_empty`, `max_matches`, `max_chars` and
+`prefix`. File-format specifics live in the recipe options, not core code:
+[`examples/arxiv-source.yaml`](../../examples/arxiv-source.yaml) configures it
+for TeX comments (escaped `%`, verbatim-like environments, inline `\verb`,
+tooling directives and separators). Filter for TODOs or review notes in a
+workflow step so operators can tune it.
 
 ### Memory and archive limits
 
@@ -92,7 +100,7 @@ and can be fetched through Wraith egress with
 
 Live-tested example configurations for different sources and archive formats:
 
-- [`examples/arxiv-source.yaml`](../../examples/arxiv-source.yaml) — Atom feed + tar.gz source bundle + `tex_comments`
+- [`examples/arxiv-source.yaml`](../../examples/arxiv-source.yaml) — Atom feed + tar.gz source bundle + generic `extract_lines` configured for TeX comments
 - [`examples/gnu-hello-targz.yaml`](../../examples/gnu-hello-targz.yaml) — HTTP directory listing + tar.gz with merged files/README
 - [`examples/github-zipball.yaml`](../../examples/github-zipball.yaml) — JSON API + redirected zipball
 - [`examples/cran-packages-gz.yaml`](../../examples/cran-packages-gz.yaml) — HTTP listing + single gzip plain text
