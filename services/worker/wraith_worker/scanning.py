@@ -75,7 +75,13 @@ def scan_bytes(data: bytes, filename: str = "") -> Optional[str]:
         return "OLE compound document"
     if head.startswith(b"PK\x03\x04") or head.startswith(b"PK\x05\x06") or head.startswith(b"PK\x07\x08"):
         return "nested archive"
-    if head.startswith(b"\x1f\x8b") or head.startswith(b"BZh") or head.startswith(b"\xfd7zXZ\x00"):
+    if (
+        head.startswith(b"\x1f\x8b")
+        or head.startswith(b"BZh")
+        or head.startswith(b"\xfd7zXZ\x00")
+        or head.startswith(b"\x28\xb5\x2f\xfd")
+        or head.startswith(b"7z\xbc\xaf\x27\x1c")
+    ):
         return "nested archive"
     if len(head) >= 265 and head[257:262] == b"ustar":
         return "nested archive"

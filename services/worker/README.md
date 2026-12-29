@@ -4,7 +4,7 @@ Python scraping, extraction, workflow execution and delivery code used by the AP
 service (there is no separate worker container). It owns:
 
 - recipe validation and HTML/JSON/sitemap/feed engines,
-- safe in-memory archive/text file following with TeX comment extraction,
+- safe in-memory archive, document (Office/OpenDocument/EPUB/PDF) and structured-text following with TeX comment extraction,
 - per-source request pacing (interval, concurrency and request budget),
 - stealth browser engine (Patchright), consent dismissal and page inspection,
 - executor/persistence for source samples and job runs,
@@ -14,9 +14,14 @@ service (there is no separate worker container). It owns:
 
 Source recipes can discover items with `feed` (Atom/RSS/XML), `json`, `http` or
 `sitemap`, then follow a per-item file or archive URL with the generic `files`
-stage. `files` supports zip, tar, tar.gz, single gzip and plain UTF-8 text,
-sniffs formats by magic bytes, never extracts to disk, skips unsafe paths and
-special entries, and enforces compressed/uncompressed/member/file/output limits.
+stage. `files` supports archives (zip, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst,
+tar.lzma), single compressed files (gzip, bzip2, xz/lzma, zstd), documents
+(DOCX, XLSX, PPTX, ODT, ODS, EPUB and PDF text), and validated structured text
+payloads (CSV, TSV, JSONL/NDJSON, JSON and XML alongside plain UTF-8 text). It
+sniffs formats by magic bytes/container structure, never extracts to disk, skips
+unsafe paths and special entries, and enforces compressed/uncompressed/member/
+file/output limits. Document extraction reads only bounded XML/PDF content in
+memory and skips macro-enabled or embedded-object containers.
 Malicious-content scanning is on by default (`files.scan: true`): suspicious
 archive members are skipped with a warning when their names or contents match
 executable/script formats, OLE/active PDFs, nested archives or the EICAR test
