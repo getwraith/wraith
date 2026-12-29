@@ -140,7 +140,7 @@ def test_mcp_tools_expose_structured_output_schemas():
     from wraith_mcp.server import mcp
 
     tools = mcp._tool_manager.list_tools()
-    assert len(tools) == 37
+    assert len(tools) == 38
     for tool in tools:
         assert tool.output_schema and tool.output_schema.get("type") == "object"
         assert tool.fn.__annotations__.get("return") == "Dict[str, Any]"

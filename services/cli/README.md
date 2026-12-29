@@ -19,7 +19,9 @@ Supported clients: `opencode`, `claude-code`, `claude-desktop`, `codex`,
 
 Setup options: `--token`/`WRAITH_PAT` (skip login; good for SSO-only users),
 `--rotate` (mint a new token even if the client config already has one),
-`--client`, `--mcp-url`, `--app-url`, `--config`, `--print`, `--yes`.
+`--client`, `--mcp-url`, `--app-url`, `--config`, `--print`, `--yes`,
+`--write-instructions` (write/update a marked Wraith section in `AGENTS.md`)
+and `--instructions-path` (override the instructions file path).
 The CLI defaults to `http://localhost:8080` (the all-in-one image); pass
 `--app-url http://localhost:3000 --mcp-url http://localhost:8765/mcp` for the
 composable stack. Re-running setup for JSON/JSONC clients checks the token
@@ -35,11 +37,18 @@ wraith jobs
 wraith run 15 --wait
 wraith results 15 --limit 20
 WRAITH_PAT=wraith_pat_… wraith export 15 --format csv --output results.csv
+wraith guide canonical-flow
+wraith capabilities
+wraith recipe validate recipe.yml
+wraith recipe probe --url https://example.com --engine http recipe.yml
+wraith workflow validate workflow.yml
+wraith workflow preview --source-ids 1,2 --inputs '{"max_items":20}' workflow.yml
 ```
 
 `wraith doctor` / `wraith status` validates the app, MCP health, the personal
-token, the negotiated MCP protocol version and the available tool count; add
-`--json` for machine-readable output. Pass `--token`/`WRAITH_PAT` or
+token, the negotiated MCP protocol version, CLI/server versions, expected tool
+compatibility and the capability schema version/counts; add `--json` for
+machine-readable output. Pass `--token`/`WRAITH_PAT` or
 `--client <id|auto> [--config <path>]` to read the saved token from a client
 config. Operational commands resolve a token from `--token`, `WRAITH_PAT`, an
 explicit `--client`, or an automatically detected client config, so
@@ -51,7 +60,13 @@ The CLI speaks the MCP modern stateless protocol (`2026-07-28`, with
 `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers plus per-request
 `_meta`) first and falls back to a legacy `initialize` session when needed;
 legacy sessions are terminated with `DELETE` after the command. It reads
-`structuredContent` when present and falls back to JSON text content.
+`structuredContent` when present and falls back to JSON text content. Tool
+errors include structured explanations (`field`, `expected`, `hint`,
+`docs_resource`) on stderr. `wraith guide` reads MCP guidance resources,
+`wraith capabilities` prints supported extractors/transforms/formats/limits, and
+`wraith recipe` / `wraith workflow` validate, probe and preview with lint
+suggestions and stale-sample hints. `wraith setup --write-instructions` exports
+the canonical agent guidance into `AGENTS.md`.
 
 Release: use Conventional Commits (`feat(cli):`, `fix(cli):`, `BREAKING
 CHANGE:`). The `Automatic Versioning` workflow creates the `cli-vX.Y.Z` tag and
