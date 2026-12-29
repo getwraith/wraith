@@ -21,6 +21,9 @@ import {
   removeMistralToml,
   removeTomlTable,
   upsertTomlTable,
+  upsertInstructions,
+  formatErrorDetails,
+  WRAITH_INSTRUCTIONS,
 } from "../wraith.mjs";
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "wraith.mjs");
@@ -42,6 +45,28 @@ function run(args, env = {}) {
 }
 
 function toolPayload(name, args) {
+  if (name === "wraith_capabilities") return {
+    capability_version: "2026.12.1",
+    extractors: { http: { description: "Static HTML" }, browser: { description: "Browser" } },
+    transforms: { trim: { description: "Trim" }, extract_lines: { description: "Lines", options: true, option_schema: { pattern: { type: "string", required: true, description: "Regex" } } } },
+    workflow_step_types: ["filter", "dedupe", "limit"],
+    formats: { archives: ["zip"], documents: ["pdf"] },
+    egress: { modes: { tor: "Anonymous", proxies: "Pool", direct: "Direct" } },
+    resources: { "wraith://guide/canonical-flow": { title: "Canonical flow" } },
+    examples: { http_recipe: "steps: []" },
+  };
+  if (name === "validate_recipe") return {
+    ok: true, errors: [], normalized_recipe: {}, warnings: ["files source has no throttle."],
+    suggestions: [{ code: "archive_throttle", severity: "warning", field: "throttle", message: "Add throttle.", docs_resource: "wraith://guide/recipes" }],
+    available_extractors: ["http", "feed"], available_transforms: ["trim", "extract_lines"], docs_resource: "wraith://guide/recipes",
+  };
+  if (name === "probe_recipe") return { count: 2, route: ["tor"], warnings: [], samples: [{ title: "Sample" }] };
+  if (name === "validate_workflow") return {
+    ok: true, errors: [], normalized_workflow: {}, warnings: ["Workflow has no filter step."],
+    suggestions: [{ code: "workflow_filter", severity: "warning", field: "steps", message: "Start with a filter.", docs_resource: "wraith://guide/workflows" }],
+    available_step_types: ["filter", "dedupe", "limit"], docs_resource: "wraith://guide/workflows",
+  };
+  if (name === "preview_workflow") return { ok: true, counts: [{ id: "keep", in: 2, out: 1 }], count: 1, warnings: [], sample_stale_sources: [1] };
   if (name === "list_sources") return { sources: [{ id: 1, name: "Example", engine: "http", egress_mode: "tor", enabled: true }] };
   if (name === "list_jobs") return { jobs: [{ id: 7, name: "Jobs", enabled: true, latest_run: { id: 12, status: "success" } }] };
   if (name === "run_job") return { queued: { ok: true }, run: args.wait ? { id: 13, status: "success", items_found: 5, items_selected: 2 } : null };
@@ -52,8 +77,17 @@ function toolPayload(name, args) {
 
 const MOCK_TOOLS = [
   { name: "wraith_overview" },
+  { name: "wraith_capabilities" },
   { name: "list_sources" },
+  { name: "fetch_page" },
+  { name: "validate_recipe" },
+  { name: "probe_recipe" },
+  { name: "create_source" },
+  { name: "refresh_sample" },
+  { name: "validate_workflow" },
+  { name: "preview_workflow" },
   { name: "list_jobs" },
+  { name: "create_job" },
   { name: "run_job" },
   { name: "list_job_results" },
   { name: "export_job_results" },
@@ -125,15 +159,27 @@ async function mockServer({ legacy = false } = {}) {
           if (message.method === "tools/call") {
             const name = message.params?.name;
             const args = message.params?.arguments || {};
-            const payload = toolPayload(name, args);
+            const isError = name === "validate_recipe" && args.recipe === "boom";
+            const payload = isError
+              ? { ok: false, error: "Invalid recipe.", error_type: "validation_error", field: "recipe", hint: "Fix the recipe.", docs_resource: "wraith://guide/recipes", retryable: false }
+              : toolPayload(name, args);
             res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
               structuredContent: payload,
               content: [{ type: "text", text: JSON.stringify(payload) }],
-              isError: false,
+              isError,
               resultType: "complete",
             } }));
             return;
           }
+        }
+        if (message.method === "resources/list") {
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { resources: [{ uri: "wraith://guide/canonical-flow", title: "Canonical flow", description: "Flow" }, { uri: "wraith://capabilities", title: "Capabilities" }] } }));
+          return;
+        }
+        if (message.method === "resources/read") {
+          const uri = message.params?.uri;
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { contents: [{ uri, mimeType: "text/markdown", text: `# Guide for ${uri}` }] } }));
+          return;
         }
         if (message.method === "initialize") {
           res.setHeader("mcp-session-id", "mock-session");
@@ -152,11 +198,14 @@ async function mockServer({ legacy = false } = {}) {
         if (message.method === "tools/call") {
           const name = message.params?.name;
           const args = message.params?.arguments || {};
-          const payload = toolPayload(name, args);
+          const isError = name === "validate_recipe" && args.recipe === "boom";
+          const payload = isError
+            ? { ok: false, error: "Invalid recipe.", error_type: "validation_error", field: "recipe", hint: "Fix the recipe.", docs_resource: "wraith://guide/recipes", retryable: false }
+            : toolPayload(name, args);
           res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
             structuredContent: { result: payload },
             content: [{ type: "text", text: JSON.stringify(payload) }],
-            isError: false,
+            isError,
           } }));
           return;
         }
@@ -655,4 +704,117 @@ test("status reports protocol and supports --json", async (t) => {
   assert.equal(report.protocol.mode, "modern");
   assert.equal(report.protocol.protocolVersion, "2026-07-28");
   assert.equal(report.protocol.toolCount, MOCK_TOOLS.length);
+});
+
+
+test("upsertInstructions preserves existing content and updates idempotently", () => {
+  const first = upsertInstructions("# Project\n\nKeep this.\n");
+  assert.match(first, /Keep this\./);
+  assert.match(first, /Wraith MCP/);
+  const second = upsertInstructions(first);
+  assert.equal(second, first);
+  assert.equal((first.match(/wraith:instructions:start/g) || []).length, 1);
+  assert.match(WRAITH_INSTRUCTIONS, /canonical-flow/);
+});
+
+test("setup --write-instructions creates AGENTS.md with Wraith guidance", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-instructions-"));
+  const configPath = path.join(dir, "cursor.json");
+  const instructionsPath = path.join(dir, "AGENTS.md");
+  fs.writeFileSync(instructionsPath, "# Existing\n");
+  const result = await run([
+    "setup", "--client", "cursor", "--config", configPath,
+    "--mcp-url", `${url}/mcp`, "--token", "wraith_pat_existing",
+    "--write-instructions", "--instructions-path", instructionsPath, "--yes",
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  const text = fs.readFileSync(instructionsPath, "utf8");
+  assert.match(text, /# Existing/);
+  assert.match(text, /Wraith MCP/);
+  assert.match(text, /wraith:\/\/guide\/canonical-flow/);
+  assert.match(result.stdout, /Wrote Wraith instructions/);
+});
+
+test("guide and capabilities commands read MCP resources and schemas", async (t) => {
+  const { server, url, requests } = await mockServer();
+  t.after(() => server.close());
+  const env = { WRAITH_PAT: "wraith_pat_mock_token_123" };
+  const args = ["--app-url", url, "--mcp-url", `${url}/mcp`];
+  const listed = await run(["guide", ...args], env);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.match(listed.stdout, /wraith:\/\/guide\/canonical-flow/);
+  const topic = await run(["guide", "recipes", ...args], env);
+  assert.equal(topic.status, 0, topic.stderr);
+  assert.match(topic.stdout, /# Guide for wraith:\/\/guide\/recipes/);
+  const readReq = requests.find((r) => JSON.parse(r.body || "{}").method === "resources/read");
+  assert.equal(readReq.headers["mcp-name"], "wraith://guide/recipes");
+  const caps = await run(["capabilities", ...args], env);
+  assert.equal(caps.status, 0, caps.stderr);
+  assert.match(caps.stdout, /Capability version: 2026.12.1/);
+  assert.match(caps.stdout, /extract_lines/);
+  const capsJson = await run(["capabilities", "--json", ...args], env);
+  assert.equal(JSON.parse(capsJson.stdout).capability_version, "2026.12.1");
+});
+
+test("recipe and workflow validate/probe/preview commands report coaching", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const env = { WRAITH_PAT: "wraith_pat_mock_token_123" };
+  const args = ["--app-url", url, "--mcp-url", `${url}/mcp`];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-validate-"));
+  const recipePath = path.join(dir, "recipe.yml");
+  const workflowPath = path.join(dir, "workflow.yml");
+  fs.writeFileSync(recipePath, "steps: []\n");
+  fs.writeFileSync(workflowPath, "version: 1\nsteps: []\n");
+  const recipe = await run(["recipe", "validate", recipePath, ...args], env);
+  assert.equal(recipe.status, 0, recipe.stderr);
+  assert.match(recipe.stdout, /Recipe is valid/);
+  assert.match(recipe.stdout, /archive_throttle/);
+  assert.match(recipe.stdout, /wraith:\/\/guide\/recipes/);
+  const probe = await run(["recipe", "probe", "--url", "https://example.com", "--engine", "http", recipePath, ...args], env);
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.match(probe.stdout, /2 item\(s\)/);
+  const workflow = await run(["workflow", "validate", workflowPath, ...args], env);
+  assert.equal(workflow.status, 0, workflow.stderr);
+  assert.match(workflow.stdout, /workflow_filter/);
+  const preview = await run(["workflow", "preview", "--source-ids", "1,2", workflowPath, ...args], env);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /keep: 2 -> 1/);
+  assert.match(preview.stdout, /stale samples: 1/);
+});
+
+test("CLI tool errors include field, hint and docs explanations", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const env = { WRAITH_PAT: "wraith_pat_mock_token_123" };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-error-"));
+  const recipePath = path.join(dir, "recipe.yml");
+  fs.writeFileSync(recipePath, "boom");
+  const result = await run(["recipe", "validate", recipePath, "--app-url", url, "--mcp-url", `${url}/mcp`], env);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Invalid recipe/);
+  assert.match(result.stderr, /field: recipe/);
+  assert.match(result.stderr, /hint: Fix the recipe/);
+  assert.match(result.stderr, /docs: wraith:\/\/guide\/recipes/);
+  const error = Object.assign(new Error("bad"), { field: "egress_mode", expected: ["tor"], hint: "Ask.", docsResource: "wraith://guide/egress", retryable: false });
+  assert.match(formatErrorDetails(error), /expected: tor/);
+});
+
+test("status --json reports versions, compatibility and capabilities", async (t) => {
+  const { server, url } = await mockServer();
+  t.after(() => server.close());
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "wraith-cli-status-compat-"));
+  const result = await run([
+    "status", "--json", "--token", "wraith_pat_mock_token_123",
+    "--app-url", url, "--mcp-url", `${url}/mcp`,
+  ], { HOME: home, XDG_CONFIG_HOME: path.join(home, "xdg") });
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.versions.cli, JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
+  assert.equal(report.compatibility.ok, true);
+  assert.deepEqual(report.compatibility.missingTools, []);
+  assert.equal(report.capabilities.version, "2026.12.1");
+  assert.deepEqual(report.capabilities.extractors, ["http", "browser"]);
 });
