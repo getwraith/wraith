@@ -38,10 +38,26 @@ files:
   exclude: ["**/.*"]
   mode: merge
   content:
-    transform: tex_comments
+    transform: extract_lines
     options:
-      ignore_separators: true
-      max_comments: 200
+      # Generic per-line extractor configured for TeX comments; core code has
+      # no TeX-specific transform. Pattern matches % not escaped by backslashes
+      # and captures the rest of the line (span-preserving inline masking below).
+      pattern: '(?:^|[^\\])(?:\\\\)*%(?P<value>.*)$'
+      group: "value"
+      ignore_blocks:
+        - start: '\\begin\{(verbatim\*?|Verbatim|lstlisting|minted|alltt)\}'
+          end: '\\end\{(verbatim\*?|Verbatim|lstlisting|minted|alltt)\}'
+      ignore_inline:
+        - '(?<!\\)\\verb\*?([^\sA-Za-z])(.*?)\1'
+      strip: '^[%\s]+'
+      trim: true
+      ignore_empty: true
+      skip:
+        - '^(?:!TEX\b|!BIB\b|-\*-)'
+        - '^[-=_*~#.\s]{2,}$'
+      max_matches: 200
+      max_chars: 20000
   # Real arXiv bundles often carry figures alongside the .tex files. Raise the
   # compressed/total envelope accordingly while keeping selected .tex limits
   # tight; check the instance EGRESS_MAX_BYTES ceiling as well (default 25 MB).

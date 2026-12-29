@@ -9,7 +9,29 @@ import pytest
 from wraith_worker.archive import ArchiveLimits, matches_glob, read_archive
 from wraith_worker.extract import ScrapedDocument
 from wraith_worker.files import apply_files_stage, render_url_template
-from wraith_worker.transforms import apply_transforms, extract_tex_comments
+from wraith_worker.transforms import apply_transforms, extract_lines
+
+
+TEX_EXTRACT_OPTIONS = {
+    "pattern": r"(?:^|[^\\])(?:\\\\)*%(?P<value>.*)$",
+    "group": "value",
+    "ignore_blocks": [
+        {
+            "start": r"\\begin\{(verbatim\*?|Verbatim|lstlisting|minted|alltt)\}",
+            "end": r"\\end\{(verbatim\*?|Verbatim|lstlisting|minted|alltt)\}",
+        }
+    ],
+    "ignore_inline": [r"(?<!\\)\\verb\*?([^\sA-Za-z])(.*?)\1"],
+    "strip": r"^[%\s]+",
+    "trim": True,
+    "skip": [
+        r"^(?:!TEX\b|!BIB\b|-\*-)",
+        r"^[-=_*~#.\s]{2,}$",
+    ],
+    "ignore_empty": True,
+    "max_matches": 200,
+    "max_chars": 20_000,
+}
 
 
 class _Response:
@@ -177,7 +199,7 @@ def test_read_archive_warns_on_malformed_data_without_crashing():
         assert result.warnings
 
 
-def test_tex_comments_handles_escaping_markers_verbatim_and_directives():
+def test_extract_lines_configures_tex_comment_extraction():
     source = "\n".join(
         [
             "% Top note",
@@ -199,7 +221,7 @@ def test_tex_comments_handles_escaping_markers_verbatim_and_directives():
             "after % final note",
         ]
     )
-    output = extract_tex_comments(source, filename="paper/main.tex")
+    output = extract_lines(source, {**TEX_EXTRACT_OPTIONS, "filename": "paper/main.tex"})
     lines = output.splitlines()
     assert lines == [
         "paper/main.tex:1: Top note",
@@ -211,17 +233,27 @@ def test_tex_comments_handles_escaping_markers_verbatim_and_directives():
     ]
     assert "!TEX" not in output and "mode: latex" not in output
     # Separator handling is configurable and file metadata is optional.
-    with_sep = extract_tex_comments("% ----------\n% keep\n", ignore_separators=False)
-    assert with_sep == "1: ----------\n2: keep"
+    sep_options = dict(TEX_EXTRACT_OPTIONS)
+    sep_options["skip"] = [r"^(?:!TEX\b|!BIB\b|-\*-)"]
+    assert extract_lines("% ----------\n% keep\n", sep_options) == "1: ----------\n2: keep"
 
 
-def test_tex_comments_transform_respects_caps_and_registration():
+def test_extract_lines_transform_respects_caps_and_registration():
     source = "\n".join(f"% comment {i}" for i in range(20))
-    capped = apply_transforms(source, ["tex_comments"], context={"filename": "a.tex", "max_comments": 3})
+    capped = apply_transforms(source, ["extract_lines"], context={"filename": "a.tex", **TEX_EXTRACT_OPTIONS, "max_matches": 3})
     assert len(capped.splitlines()) == 3
-    short = apply_transforms(source, ["tex_comments"], context={"max_chars": 25})
+    short = apply_transforms(source, ["extract_lines"], context={**TEX_EXTRACT_OPTIONS, "max_chars": 25})
     assert len(short) <= 25
-    assert any(line.startswith("1: comment 0") for line in apply_transforms(source, ["tex_comments"]).splitlines())
+    assert any(line.startswith("1: comment 0") for line in apply_transforms(source, ["extract_lines"], context=TEX_EXTRACT_OPTIONS).splitlines())
+    # The old site-specific builtin is gone; generic options are validated.
+    from wraith_worker.engine import validate_script
+    _, errors = validate_script({"files": {"url": "https://example.com/{id}", "content": {"transform": "tex_comments"}}})
+    assert any("unknown transform" in error and "tex_comments" in error for error in errors)
+    _, errors = validate_script({"files": {"url": "https://example.com/{id}", "content": {"transform": "extract_lines"}}})
+    assert any("pattern" in error for error in errors)
+    _, errors = validate_script({"files": {"url": "https://example.com/{id}", "content": {"transform": "extract_lines", "options": {"pattern": "[", "bogus": 1}}}})
+    assert any("valid regular expression" in error for error in errors)
+    assert any("unknown option" in error for error in errors)
 
 
 def test_render_url_template_reports_missing_fields():
@@ -252,7 +284,7 @@ def test_apply_files_stage_merges_content_or_named_fields():
         "include": ["**/*.tex"],
         "exclude": [],
         "mode": "merge",
-        "content": {"transforms": ["tex_comments"], "options": {}},
+        "content": {"transforms": ["extract_lines"], "options": TEX_EXTRACT_OPTIONS},
         "fields": {},
         "max_archive_bytes": 1_000_000,
         "max_file_bytes": 100_000,
@@ -270,7 +302,7 @@ def test_apply_files_stage_merges_content_or_named_fields():
     # Named fields only: existing content is preserved.
     doc2 = ScrapedDocument(source="Feed", url="https://example.com/abs/2", title="Paper", text="Summary", metadata={"fields": {"paper_id": "2"}})
     result2 = type("Result", (), {"items": [doc2], "warnings": []})()
-    fields_config = dict(config, content=None, fields={"comments": {"include": ["**/*.tex"], "exclude": None, "transforms": ["tex_comments"], "options": {}}})
+    fields_config = dict(config, content=None, fields={"comments": {"include": ["**/*.tex"], "exclude": None, "transforms": ["extract_lines"], "options": TEX_EXTRACT_OPTIONS}})
     apply_files_stage(result2, {"name": "Example", "base_url": "https://example.com/"}, fields_config, _Egress([_Response(archive)]))
     assert result2.items[0].text == "Summary"
     assert "paper/main.tex:1: first" in result2.items[0].metadata["fields"]["comments"]
@@ -310,7 +342,7 @@ def test_apply_files_stage_per_file_mode_creates_distinct_urls_and_truncates_out
     config = {
         "url": "https://example.com/src/{paper_id}",
         "include": ["**/*.tex"], "exclude": [], "mode": "per_file", "fields": {},
-        "content": {"transforms": ["tex_comments"], "options": {}},
+        "content": {"transforms": ["extract_lines"], "options": TEX_EXTRACT_OPTIONS},
         "max_archive_bytes": 1_000_000, "max_file_bytes": 100_000, "max_total_bytes": 1_000_000,
         "max_members": 20, "max_files": 10, "max_output_chars": 4,
     }
@@ -330,7 +362,7 @@ def test_apply_files_stage_supports_single_gzip_and_plain_text_fields_shorthand(
     config = {
         "url": "https://example.com/files/{paper_id}.tex.gz",
         "include": ["**/*.tex"], "exclude": [], "mode": "merge", "fields": {},
-        "content": {"transforms": ["tex_comments"], "options": {}},
+        "content": {"transforms": ["extract_lines"], "options": TEX_EXTRACT_OPTIONS},
         "max_archive_bytes": 1_000_000, "max_file_bytes": 100_000, "max_total_bytes": 1_000_000,
         "max_members": 20, "max_files": 10, "max_output_chars": 10_000,
     }
@@ -344,7 +376,7 @@ def test_apply_files_stage_supports_single_gzip_and_plain_text_fields_shorthand(
         config,
         url="https://example.com/files/{paper_id}.tex",
         content=None,
-        fields={"comments": {"include": None, "exclude": None, "transforms": ["tex_comments"], "options": {}}},
+        fields={"comments": {"include": None, "exclude": None, "transforms": ["extract_lines"], "options": TEX_EXTRACT_OPTIONS}},
     )
     apply_files_stage(plain_result, {"name": "Example", "base_url": "https://example.com/"}, plain_config, _Egress([_Response(b"% plain note\n")]))
     assert plain_result.items[0].text == "Summary"

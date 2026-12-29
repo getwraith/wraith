@@ -10,6 +10,28 @@ from wraith_worker.errors import ScrapeError
 from wraith_worker.pacing import PacedEgress
 
 
+TEX_EXTRACT_OPTIONS = {
+    "pattern": r"(?:^|[^\\])(?:\\\\)*%(?P<value>.*)$",
+    "group": "value",
+    "ignore_blocks": [
+        {
+            "start": r"\\begin\{(verbatim\*?|Verbatim|lstlisting|minted|alltt)\}",
+            "end": r"\\end\{(verbatim\*?|Verbatim|lstlisting|minted|alltt)\}",
+        }
+    ],
+    "ignore_inline": [r"(?<!\\)\\verb\*?([^\sA-Za-z])(.*?)\1"],
+    "strip": r"^[%\s]+",
+    "trim": True,
+    "skip": [
+        r"^(?:!TEX\b|!BIB\b|-\*-)",
+        r"^[-=_*~#.\s]{2,}$",
+    ],
+    "ignore_empty": True,
+    "max_matches": 200,
+    "max_chars": 20_000,
+}
+
+
 class _Response:
     status_code = 200
     headers = {}
@@ -219,7 +241,7 @@ def test_recipe_validation_reports_unknown_options_and_clamps_throttle():
             "steps": [{"goto": "/"}],
             "extract": {"item": "article", "fields": {"title": "h2"}},
             "throttle": {"min_interval_seconds": 3, "max_concurrency": 1, "max_requests_per_run": 10, "bogus": 1},
-            "files": {"url": "https://example.com/{id}", "content": {"transform": "tex_comments"}, "bad": True},
+            "files": {"url": "https://example.com/{id}", "content": {"transform": "extract_lines", "options": {"pattern": "%(?P<value>.*)$", "group": "value"}}, "bad": True},
         }
     )
     joined = " ".join(errors)
@@ -311,7 +333,7 @@ def test_arxiv_style_recipe_uses_feed_files_transform_and_throttle_only():
             "include": ["**/*.tex"],
             "exclude": ["**/.*"],
             "mode": "merge",
-            "content": {"transform": "tex_comments"},
+            "content": {"transform": "extract_lines", "options": TEX_EXTRACT_OPTIONS},
             "max_archive_bytes": 2_000_000,
             "max_uncompressed_bytes": 1_000_000,
         },
@@ -351,7 +373,7 @@ def test_files_stage_works_with_json_discovery_and_warns_without_failing_run():
         "files": {
             "url": "https://example.com/files/{item_id}.tar.gz",
             "include": ["**/*.tex"],
-            "fields": {"comments": {"transform": "tex_comments"}},
+            "fields": {"comments": {"transform": "extract_lines", "options": TEX_EXTRACT_OPTIONS}},
         },
     }
     script, errors = validate_script(recipe)
@@ -369,7 +391,7 @@ def test_files_stage_works_with_json_discovery_and_warns_without_failing_run():
     assert "notes/readme.tex:1: JSON sourced note" in result.items[0].metadata["fields"]["comments"]
 
     # A missing field or failed file download warns but keeps the discovery item.
-    broken = dict(recipe, files={"url": "https://example.com/files/{missing}.tar.gz", "include": ["**/*.tex"], "content": {"transform": "tex_comments"}})
+    broken = dict(recipe, files={"url": "https://example.com/files/{missing}.tar.gz", "include": ["**/*.tex"], "content": {"transform": "extract_lines", "options": TEX_EXTRACT_OPTIONS}})
     script_b, errors_b = validate_script(broken)
     assert errors_b == []
     result_b = run_site({"name": "JSON", "base_url": "https://example.com/", "script_data": script_b}, egress=_Egress(lambda *a: _Response(payload, "https://example.com/api.json")))

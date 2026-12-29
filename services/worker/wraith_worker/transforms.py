@@ -23,15 +23,24 @@ Transform = Callable[[str, Dict[str, Any]], str]
 TRANSFORMS: Dict[str, Transform] = {}
 
 
-def register_transform(name: str, fn: Transform) -> Transform:
+def register_transform(name: str, fn: Transform, *, preformatted: bool = False) -> Transform:
     if not name:
         raise ValueError("A transform needs a name.")
     TRANSFORMS[name] = fn
+    if preformatted:
+        PREFORMATTED_TRANSFORMS.add(name)
+    else:
+        PREFORMATTED_TRANSFORMS.discard(name)
     return fn
 
 
 def unregister_transform(name: str) -> None:
     TRANSFORMS.pop(name, None)
+    PREFORMATTED_TRANSFORMS.discard(name)
+
+
+def is_preformatted_transform(name: str) -> bool:
+    return str(name or "") in PREFORMATTED_TRANSFORMS
 
 
 def transform_names() -> List[str]:
@@ -190,95 +199,126 @@ def _numbers(value: str, context: Dict[str, Any]) -> str:
     return normalized
 
 
-_VERBATIM_ENVS = ("verbatim", "verbatim*", "Verbatim", "lstlisting", "minted", "alltt")
-_VERB_BEGIN_RE = re.compile(r"\\begin\{(" + "|".join(re.escape(env) for env in _VERBATIM_ENVS) + r")\}")
-_VERB_END_RE = re.compile(r"\\end\{(" + "|".join(re.escape(env) for env in _VERBATIM_ENVS) + r")\}")
-_TEX_DIRECTIVE_RE = re.compile(r"^(?:!TEX\b|!BIB\b|-\*-)", re.IGNORECASE)
-_TEX_SEPARATOR_RE = re.compile(r"^[-=_*~#.\s]{2,}$")
+PREFORMATTED_TRANSFORMS: set[str] = set()
 
 
-def _mask_tex_verb(line: str) -> str:
-    """Replace inline ``\\verb|...|`` spans with spaces (preserving positions)."""
-    chars = list(line)
-    i = 0
-    length = len(chars)
-    while i < length:
-        if line.startswith("\\verb", i):
-            backslashes = 0
-            k = i - 1
-            while k >= 0 and line[k] == "\\":
-                backslashes += 1
-                k -= 1
-            if backslashes % 2:
-                i += 1
-                continue
-            j = i + 5
-            if j < length and line[j] == "*":
-                j += 1
-            if j < length and not line[j].isalpha() and not line[j].isspace():
-                delimiter = line[j]
-                end = line.find(delimiter, j + 1)
-                if end == -1:
-                    end = length - 1
-                for pos in range(i, end + 1):
-                    chars[pos] = " "
-                i = end + 1
-                continue
-        i += 1
-    return "".join(chars)
+def _compile_optional(pattern: Any) -> Optional[re.Pattern]:
+    if not isinstance(pattern, str) or not pattern:
+        return None
+    try:
+        return re.compile(pattern)
+    except re.error:
+        return None
 
 
-def _tex_comment_index(line: str) -> Optional[int]:
-    masked = _mask_tex_verb(line)
-    for index, char in enumerate(masked):
-        if char != "%":
+def _mask_inline(line: str, patterns: List[re.Pattern]) -> str:
+    masked = line
+    for pattern in patterns:
+        masked = pattern.sub(lambda m: " " * len(m.group(0)), masked)
+    return masked
+
+
+def extract_lines(value: str, context: Optional[Dict[str, Any]] = None) -> str:
+    """Generic per-line regex extractor with optional block/inline masking.
+
+    Returns deterministic ``filename:line: value`` (or ``line: value`` without
+    filename metadata) references. File-type specifics live entirely in the
+    transform options supplied by the recipe.
+    """
+    options = context or {}
+    pattern = _compile_optional(options.get("pattern"))
+    if pattern is None:
+        return ""
+    filename = options.get("filename")
+    group = options.get("group", 0)
+    if isinstance(group, str) and group.isdigit():
+        group = int(group)
+
+    inline_patterns = [
+        compiled
+        for compiled in (
+            _compile_optional(item) for item in (options.get("ignore_inline") or [])
+        )
+        if compiled is not None
+    ]
+    blocks: List[tuple[re.Pattern, re.Pattern]] = []
+    for block in options.get("ignore_blocks") or []:
+        if not isinstance(block, dict):
             continue
-        backslashes = 0
-        pos = index - 1
-        while pos >= 0 and masked[pos] == "\\":
-            backslashes += 1
-            pos -= 1
-        if backslashes % 2 == 0:
-            return index
-    return None
+        start = _compile_optional(block.get("start"))
+        end = _compile_optional(block.get("end"))
+        if start is not None and end is not None:
+            blocks.append((start, end))
+    skip_patterns = [
+        compiled
+        for compiled in (_compile_optional(item) for item in (options.get("skip") or []))
+        if compiled is not None
+    ]
+    strip_pattern = _compile_optional(options.get("strip"))
+    trim = bool(options.get("trim", True))
+    ignore_empty = bool(options.get("ignore_empty", True))
+    try:
+        max_matches = max(1, min(int(options.get("max_matches", 200)), 100_000))
+    except (TypeError, ValueError):
+        max_matches = 200
+    try:
+        max_chars = max(1, min(int(options.get("max_chars", 20_000)), 1_000_000))
+    except (TypeError, ValueError):
+        max_chars = 20_000
+    if "prefix" in options:
+        prefix_template = str(options.get("prefix") or "")
+    elif filename:
+        prefix_template = "{filename}:{line}: "
+    else:
+        prefix_template = "{line}: "
 
-
-def extract_tex_comments(
-    value: str,
-    *,
-    filename: Optional[str] = None,
-    ignore_separators: bool = True,
-    max_comments: int = 200,
-    max_chars: int = 20_000,
-) -> str:
-    """Extract TeX ``%`` comments with optional ``file.tex:line:`` references."""
     text = "" if value is None else str(value)
     out: List[str] = []
-    verbatim_env: Optional[str] = None
-    for line_no, line in enumerate(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), start=1):
-        if verbatim_env is not None:
-            if _VERB_END_RE.search(line):
-                verbatim_env = None
+    block_stack: List[re.Pattern] = []
+    for line_no, line in enumerate(
+        text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), start=1
+    ):
+        if block_stack:
+            if block_stack[-1].search(line):
+                block_stack.pop()
             continue
-        comment_index = _tex_comment_index(line)
-        begin = _VERB_BEGIN_RE.search(line)
-        if begin is not None and (comment_index is None or begin.start() < comment_index):
-            env_name = begin.group(1)
-            if not _VERB_END_RE.search(line, begin.end()):
-                verbatim_env = env_name
+        masked_line = _mask_inline(line, inline_patterns) if inline_patterns else line
+        match = pattern.search(masked_line)
+        block_hit = None
+        for start, end in blocks:
+            found = start.search(masked_line)
+            if found is not None and (match is None or found.start() <= match.start()):
+                block_hit = (found, end)
+                break
+        if block_hit is not None:
+            found, end = block_hit
+            if not end.search(masked_line, found.end()):
+                block_stack.append(end)
             continue
-        if comment_index is None:
+        if match is None:
             continue
-        comment = re.sub(r"^[%\s]+", "", line[comment_index + 1 :]).strip()
-        if not comment:
+        try:
+            if isinstance(group, str):
+                start_pos, end_pos = match.span(group)
+            else:
+                start_pos, end_pos = match.span(int(group))
+        except (IndexError, KeyError, TypeError, ValueError):
             continue
-        if _TEX_DIRECTIVE_RE.match(comment):
+        raw = line[start_pos:end_pos]
+        if strip_pattern is not None:
+            raw = strip_pattern.sub("", raw)
+        if trim:
+            raw = raw.strip()
+        if ignore_empty and not raw:
             continue
-        if ignore_separators and _TEX_SEPARATOR_RE.match(comment):
+        if any(skip.search(raw) for skip in skip_patterns):
             continue
-        prefix = f"{filename}:{line_no}: " if filename else f"{line_no}: "
-        out.append(prefix + comment)
-        if len(out) >= max_comments:
+        prefix = (
+            prefix_template.replace("{filename}", str(filename or ""))
+            .replace("{line}", str(line_no))
+        )
+        out.append(prefix + raw)
+        if len(out) >= max_matches:
             break
     joined = "\n".join(out)
     if max_chars > 0 and len(joined) > max_chars:
@@ -286,25 +326,8 @@ def extract_tex_comments(
     return joined
 
 
-def _tex_comments(value: str, context: Dict[str, Any]) -> str:
-    options = context or {}
-    filename = options.get("filename")
-    try:
-        max_comments = max(1, min(int(options.get("max_comments", 200)), 10_000))
-    except (TypeError, ValueError):
-        max_comments = 200
-    try:
-        max_chars = max(1, min(int(options.get("max_chars", 20_000)), 1_000_000))
-    except (TypeError, ValueError):
-        max_chars = 20_000
-    return extract_tex_comments(
-        value,
-        filename=str(filename) if filename else None,
-        ignore_separators=bool(options.get("ignore_separators", True)),
-        max_comments=max_comments,
-        max_chars=max_chars,
-    )
-
+def _extract_lines_transform(value: str, context: Dict[str, Any]) -> str:
+    return extract_lines(value, context)
 
 for _name, _fn in (
     ("trim", _trim),
@@ -318,6 +341,6 @@ for _name, _fn in (
     ("date_iso", _date),
     ("location", lambda value, context: normalize_location(value)),
     ("number", _numbers),
-    ("tex_comments", _tex_comments),
 ):
     register_transform(_name, _fn)
+register_transform("extract_lines", _extract_lines_transform, preformatted=True)

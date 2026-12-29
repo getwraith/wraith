@@ -15,7 +15,7 @@
     TAR.ZST, plus single GZIP, BZIP2, XZ, LZMA and ZSTD;
   - documents: DOCX, XLSX, PPTX, ODT, ODS, EPUB and text-based PDF;
   - structured/plain text: UTF-8, CSV, TSV, JSONL/NDJSON, JSON and XML;
-  - transforms including `tex_comments`;
+  - generic `extract_lines` regex transformer for extracting `filename:line: value` matches from text files (recipe-configured for formats such as TeX comments);
   - safe bounded in-memory processing, optional malware heuristics
     (`files.scan`), path-traversal/symlink protection and clear skip warnings.
 - Source-level request throttling: start-to-start interval, max concurrency and

@@ -147,9 +147,12 @@ Supported payloads:
   and TAR.ZST, plus single GZIP, BZIP2, XZ, LZMA and ZSTD files.
 - **Documents:** DOCX, XLSX, PPTX, ODT, ODS, EPUB and text-based PDF.
 - **Structured and plain text:** UTF-8 text, CSV, TSV, JSONL/NDJSON, JSON and XML.
-- **Transform:** `tex_comments` extracts TeX comments with `file.tex:line:`
-  references while skipping escaped `%`, verbatim environments, inline `\verb`
-  and tooling directives; filter for review notes in a workflow.
+- **Generic line transform:** `extract_lines` extracts regex matches from
+  selected files and emits `filename:line: value` references. Options support
+  capture groups, block/inline masking, stripping, skip patterns, caps and a
+  custom prefix; the arXiv example uses it to extract TeX comments (including
+  escaped `%`, verbatim environments and `\verb` handling) without any TeX code
+  in Wraith core.
 
 ### Limitations and safety
 
