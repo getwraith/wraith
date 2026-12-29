@@ -12,13 +12,14 @@ import hmac
 import ipaddress
 import json
 import os
+import posixpath
 import re
 import secrets
 import time
 from typing import Any, Dict, Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
-CHANNEL_TYPES = ("webhook", "slack", "discord")
+CHANNEL_TYPES = ("webhook", "slack", "discord", "sftp", "local", "apprise")
 CHANNEL_MODES = ("digest", "per_item")
 CHANNEL_TYPE_INFO = {
     "webhook": {
@@ -33,6 +34,18 @@ CHANNEL_TYPE_INFO = {
         "label": "Discord",
         "description": "Incoming webhook for a Discord channel.",
     },
+    "sftp": {
+        "label": "SFTP",
+        "description": "Upload JSON result files to a directory on an SFTP server.",
+    },
+    "local": {
+        "label": "Local folder",
+        "description": "Write JSON result files to a folder on an attached volume.",
+    },
+    "apprise": {
+        "label": "Apprise",
+        "description": "Send notifications through Apprise service URLs.",
+    },
 }
 SIGNATURE_HEADER = "X-Wraith-Signature"
 SIGNATURE_PREVIOUS_HEADER = "X-Wraith-Signature-Previous"
@@ -44,13 +57,16 @@ SIGNATURE_TOLERANCE_SECONDS = 300
 
 
 def _allow_private_webhooks() -> bool:
-    return os.getenv("WRAITH_ALLOW_PRIVATE_WEBHOOKS", "0").lower() in ("1", "true", "yes", "on")
+    for name in ("WRAITH_ALLOW_PRIVATE_DESTINATIONS", "WRAITH_ALLOW_PRIVATE_WEBHOOKS"):
+        if os.getenv(name, "0").lower() in ("1", "true", "yes", "on"):
+            return True
+    return False
 
 
 def validate_channel_type(value: str) -> str:
     channel_type = str(value or "").strip().lower()
     if channel_type not in CHANNEL_TYPES:
-        raise ValueError("Channel type must be webhook, slack or discord.")
+        raise ValueError("Channel type must be webhook, slack, discord, sftp, local or apprise.")
     return channel_type
 
 
@@ -79,16 +95,7 @@ def _is_private_host(host: str) -> bool:
     )
 
 
-def validate_channel_url(url: str, channel_type: str = "webhook") -> str:
-    """Validate and normalize a channel destination URL.
-
-    Requires HTTPS, rejects embedded credentials and control characters, and
-    blocks loopback/private/link-local literals unless explicitly allowed for a
-    local deployment with WRAITH_ALLOW_PRIVATE_WEBHOOKS=1.
-    """
-    cleaned = str(url or "").strip()
-    if not cleaned:
-        raise ValueError("Channel URL is required.")
+def _validate_http_channel_url(cleaned: str, channel_type: str) -> str:
     if len(cleaned) > 2048:
         raise ValueError("Channel URL must be 2048 characters or fewer.")
     if any(ord(ch) < 32 or ch.isspace() for ch in cleaned):
@@ -112,6 +119,242 @@ def validate_channel_url(url: str, channel_type: str = "webhook") -> str:
     if channel_type in ("slack", "discord") and not parts.path.strip("/"):
         raise ValueError("Slack and Discord webhook URLs must include a path.")
     return cleaned
+
+
+_SFTP_QUERY_KEYS = {"key", "passphrase", "known_hosts", "host_key", "insecure", "timeout"}
+
+
+def _sftp_query_value(query: Dict[str, list], name: str) -> Optional[str]:
+    values = query.get(name)
+    if not values:
+        return None
+    if len(values) > 1:
+        raise ValueError(f"SFTP option {name} must be provided once.")
+    return values[0]
+
+
+def parse_sftp_url(url: str) -> Dict[str, Any]:
+    """Parse an SFTP destination URL, including optional encrypted query options."""
+    cleaned = str(url or "").strip()
+    if not cleaned:
+        raise ValueError("Channel URL is required.")
+    if len(cleaned) > 2048:
+        raise ValueError("Channel URL must be 2048 characters or fewer.")
+    if any(ord(ch) < 32 or ch.isspace() for ch in cleaned):
+        raise ValueError("Channel URL must not contain whitespace or control characters.")
+    try:
+        parts = urlsplit(cleaned)
+    except Exception as exc:
+        raise ValueError("Channel URL is invalid.") from exc
+    if parts.scheme.lower() != "sftp":
+        raise ValueError("SFTP destination must use sftp://.")
+    if parts.fragment:
+        raise ValueError("SFTP destination must not include a fragment.")
+    username = unquote(parts.username or "")
+    if not username:
+        raise ValueError("SFTP URL must include a username (sftp://user@host:22/path).")
+    password = unquote(parts.password) if parts.password is not None else None
+    host = (parts.hostname or "").strip()
+    if not host:
+        raise ValueError("SFTP URL must include a hostname.")
+    try:
+        port = parts.port or 22
+    except ValueError as exc:
+        raise ValueError("SFTP port is invalid.") from exc
+    if not 1 <= int(port) <= 65535:
+        raise ValueError("SFTP port must be between 1 and 65535.")
+    if not _allow_private_webhooks() and _is_private_host(host):
+        raise ValueError("Channel URL must not target a private, loopback or link-local address.")
+    raw_path = unquote(parts.path or "")
+    if not raw_path:
+        raise ValueError("SFTP URL must include a target directory path.")
+    path = posixpath.normpath(raw_path)
+    if not path.startswith("/"):
+        path = "/" + path
+    if path.startswith("//"):
+        path = "/" + path.lstrip("/")
+    query = parse_qs(parts.query, keep_blank_values=True)
+    unknown = sorted(set(query) - _SFTP_QUERY_KEYS)
+    if unknown:
+        raise ValueError("Unsupported SFTP option(s): " + ", ".join(unknown) + ".")
+    key_path = _sftp_query_value(query, "key")
+    passphrase = _sftp_query_value(query, "passphrase")
+    known_hosts = _sftp_query_value(query, "known_hosts")
+    host_key = _sftp_query_value(query, "host_key")
+    insecure_raw = _sftp_query_value(query, "insecure")
+    insecure = False
+    if insecure_raw is not None:
+        lowered = insecure_raw.strip().lower()
+        if lowered in ("1", "true", "yes", "on"):
+            insecure = True
+        elif lowered not in ("0", "false", "no", "off", ""):
+            raise ValueError("SFTP option insecure must be true or false.")
+    timeout_raw = _sftp_query_value(query, "timeout")
+    timeout = 15.0
+    if timeout_raw is not None and timeout_raw != "":
+        try:
+            timeout = float(timeout_raw)
+        except ValueError as exc:
+            raise ValueError("SFTP option timeout must be a number of seconds.") from exc
+        if not 1 <= timeout <= 300:
+            raise ValueError("SFTP option timeout must be between 1 and 300 seconds.")
+    if key_path is not None and not key_path.strip():
+        raise ValueError("SFTP option key must be a file path.")
+    if known_hosts is not None and not known_hosts.strip():
+        raise ValueError("SFTP option known_hosts must be a file path.")
+    if host_key is not None and not host_key.strip():
+        raise ValueError("SFTP option host_key must be a key or SHA256 fingerprint.")
+    return {
+        "url": cleaned,
+        "username": username,
+        "password": password,
+        "host": host,
+        "port": int(port),
+        "path": path,
+        "key": key_path or None,
+        "passphrase": passphrase or None,
+        "known_hosts": known_hosts or None,
+        "host_key": host_key or None,
+        "insecure": insecure,
+        "timeout": timeout,
+    }
+
+
+def local_delivery_root() -> str:
+    """Return the configured root directory for local delivery channels."""
+    configured = os.getenv("WRAITH_LOCAL_DELIVERY_DIR", "").strip()
+    if configured:
+        return os.path.abspath(configured)
+    data_dir = os.getenv("WRAITH_DATA_DIR", "").strip() or "/app/data"
+    return os.path.join(os.path.abspath(data_dir), "deliveries")
+
+
+def resolve_local_delivery_path(url: str) -> str:
+    """Resolve a local channel destination and enforce the configured root."""
+    cleaned = str(url or "").strip()
+    if not cleaned:
+        raise ValueError("Channel URL is required.")
+    if len(cleaned) > 2048:
+        raise ValueError("Channel URL must be 2048 characters or fewer.")
+    if any(ord(ch) < 32 or ch.isspace() for ch in cleaned):
+        raise ValueError("Channel URL must not contain whitespace or control characters.")
+    if cleaned.startswith("local://"):
+        raw = cleaned[len("local://"):]
+        if not raw:
+            raise ValueError("Local destination needs a subfolder or path (for example local://exports).")
+        if "?" in raw or "#" in raw:
+            raise ValueError("Local destination must not include a query or fragment.")
+        candidate = raw if raw.startswith("/") else os.path.join(local_delivery_root(), raw)
+    elif cleaned.startswith("file://"):
+        try:
+            parts = urlsplit(cleaned)
+        except Exception as exc:
+            raise ValueError("Channel URL is invalid.") from exc
+        if parts.netloc or parts.query or parts.fragment:
+            raise ValueError("file:// destinations must be a plain absolute path without host, query or fragment.")
+        candidate = unquote(parts.path or "")
+        if not candidate:
+            raise ValueError("file:// destination must include an absolute path.")
+    elif cleaned.startswith("/"):
+        if "?" in cleaned or "#" in cleaned:
+            raise ValueError("Local destination must not include a query or fragment.")
+        candidate = cleaned
+    else:
+        raise ValueError("Local destination must use local://<subfolder> or an absolute path inside the configured delivery directory.")
+    root = os.path.realpath(local_delivery_root())
+    target = os.path.realpath(candidate)
+    try:
+        inside = os.path.commonpath([root, target]) == root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise ValueError("Local destination must stay inside the configured delivery directory.")
+    return target
+
+
+def _validate_apprise_url(cleaned: str) -> str:
+    if len(cleaned) > 8192:
+        raise ValueError("Apprise destination must be 8192 characters or fewer.")
+    if any(ord(ch) < 32 or ch.isspace() for ch in cleaned):
+        raise ValueError("Channel URL must not contain whitespace or control characters.")
+    try:
+        import apprise
+    except ImportError as exc:
+        raise ValueError("Apprise delivery is not available on this server.") from exc
+    try:
+        client = apprise.Apprise()
+        accepted = client.add(cleaned)
+    except Exception as exc:
+        raise ValueError("Invalid Apprise URL.") from exc
+    if not accepted or len(client) == 0:
+        raise ValueError("Invalid Apprise URL. Use one or more Apprise service URLs (for example json://, tgram://, mailto:// or discord://).")
+    return cleaned
+
+
+def validate_channel_url(url: str, channel_type: str = "webhook") -> str:
+    """Validate and normalize a channel destination URL for its channel type."""
+    cleaned = str(url or "").strip()
+    if not cleaned:
+        raise ValueError("Channel URL is required.")
+    channel_type = validate_channel_type(channel_type)
+    if channel_type in ("webhook", "slack", "discord"):
+        return _validate_http_channel_url(cleaned, channel_type)
+    if channel_type == "sftp":
+        parse_sftp_url(cleaned)
+        return cleaned
+    if channel_type == "local":
+        resolve_local_delivery_path(cleaned)
+        return cleaned
+    if channel_type == "apprise":
+        return _validate_apprise_url(cleaned)
+    raise ValueError("Unsupported channel type.")
+
+
+def local_delivery_display(url: str) -> str:
+    try:
+        target = resolve_local_delivery_path(url)
+        root = os.path.realpath(local_delivery_root())
+        relative = os.path.relpath(target, root).replace(os.sep, "/")
+        return "local://" + ("." if relative == "." else relative)
+    except Exception:
+        return "local://…"
+
+
+def mask_channel_url(url: str, channel_type: str = "webhook") -> str:
+    """Mask a destination URL without exposing credentials, query tokens or full paths."""
+    if not url:
+        return ""
+    channel_type = str(channel_type or "webhook").strip().lower()
+    if channel_type in ("webhook", "slack", "discord"):
+        try:
+            parsed = urlsplit(url)
+            host = parsed.hostname or "webhook"
+            path = parsed.path.rstrip("/")
+            tail = path[-4:] if len(path) >= 4 else ""
+            return f"{parsed.scheme}://{host}/…{tail}"
+        except Exception:
+            return "••••"
+    if channel_type == "sftp":
+        try:
+            parts = urlsplit(url)
+            host = parts.hostname or "sftp"
+            port = f":{parts.port}" if parts.port else ""
+            user = unquote(parts.username or "")
+            auth = f"{user}@" if user else ""
+            path = parts.path.rstrip("/")
+            tail = path[-4:] if len(path) >= 4 else ""
+            return f"sftp://{auth}{host}{port}/…{tail}"
+        except Exception:
+            return "sftp://••••"
+    if channel_type == "local":
+        return local_delivery_display(url)
+    if channel_type == "apprise":
+        try:
+            scheme = urlsplit(str(url).split(",", 1)[0].strip()).scheme.lower()
+        except Exception:
+            scheme = ""
+        return f"{scheme or 'apprise'}://…"
+    return "••••"
 
 
 def generate_signing_secret() -> str:

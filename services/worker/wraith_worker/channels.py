@@ -1,4 +1,4 @@
-"""Outbound result channels: Slack, Discord and generic webhooks."""
+"""Outbound result channels: Slack, Discord and generic webhooks (legacy helpers)."""
 
 import json
 import logging
@@ -13,7 +13,7 @@ from wraith_core.secrets import mask_webhook
 
 logger = logging.getLogger(__name__)
 
-CHANNEL_TYPES = ("slack", "discord", "webhook")
+CHANNEL_TYPES = ("slack", "discord", "webhook", "sftp", "local", "apprise")
 MAX_ITEMS_PER_MESSAGE = 10
 MAX_CONTENT = 700
 

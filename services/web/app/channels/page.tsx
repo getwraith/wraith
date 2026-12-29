@@ -60,6 +60,17 @@ const TYPE_COPY: Record<string, string> = {
   webhook: "Signed JSON POST to your HTTPS endpoint.",
   slack: "Incoming webhook for a Slack channel.",
   discord: "Incoming webhook for a Discord channel.",
+  sftp: "Upload JSON result files to a directory on an SFTP server.",
+  local: "Write JSON result files to a folder on the attached delivery volume.",
+  apprise: "Send notifications through Apprise service URLs (Telegram, email, chat, webhooks and more).",
+};
+const DESTINATION_FIELD: Record<string, { label: string; placeholder: string; hint: string }> = {
+  webhook: { label: "Webhook URL", placeholder: "https://hooks.example.com/…", hint: "HTTPS only. Stored encrypted; never shown in full or sent to agents." },
+  slack: { label: "Slack webhook URL", placeholder: "https://hooks.slack.com/services/…", hint: "HTTPS only. Stored encrypted; never shown in full or sent to agents." },
+  discord: { label: "Discord webhook URL", placeholder: "https://discord.com/api/webhooks/…", hint: "HTTPS only. Stored encrypted; never shown in full or sent to agents." },
+  sftp: { label: "SFTP destination URL", placeholder: "sftp://user:password@host:22/exports/drop", hint: "Stored encrypted and masked. Use ?key=/path/to/key, ?known_hosts=/path or ?host_key=SHA256:… for key verification; ?insecure=true explicitly trusts unknown hosts." },
+  local: { label: "Local destination", placeholder: "local://exports/weekly", hint: "Resolved inside the attached delivery volume (WRAITH_LOCAL_DELIVERY_DIR). Paths outside that directory are rejected." },
+  apprise: { label: "Apprise service URL(s)", placeholder: "json://hooks.example.com/… or tgram://…", hint: "One or more comma-separated Apprise URLs. Stored encrypted and never shown in full." },
 };
 const MODE_COPY: Record<string, string> = {
   digest: "One batched message per run — fastest and easiest to read.",
@@ -277,7 +288,7 @@ export default function ChannelsPage() {
       <div className="channel-overview">
         <div className="channel-stat"><span className="stat-label">Channels</span><strong>{channels.length}</strong><span className="small muted">{active} enabled</span></div>
         <div className="channel-stat"><span className="stat-label">Needs attention</span><strong className={unhealthy ? "tone-red" : ""}>{unhealthy}</strong><span className="small muted">failed deliveries in recent history</span></div>
-        <div className="channel-stat"><span className="stat-label">Delivery safety</span><strong className="stat-icon">HTTPS only</strong><span className="small muted">secrets encrypted at rest · HMAC signatures</span></div>
+        <div className="channel-stat"><span className="stat-label">Delivery safety</span><strong className="stat-icon">Encrypted at rest</strong><span className="small muted">scoped local volume · HTTPS/SFTP/Apprise validation</span></div>
       </div>
 
       <div className="workspace channel-workspace">
@@ -286,7 +297,7 @@ export default function ChannelsPage() {
             <div className="panel-head"><h2>Delivery channels</h2><span className="panel-note">{channels.length} configured</span></div>
             {showLoading ? <SkeletonTable label="Loading destinations…" rows={4} cols={5} /> : channels.length === 0 ? (
               <EmptyState icon="inbox-color" title="No delivery channels yet" compact>
-                Add a signed webhook, Slack or Discord destination. Results are still stored and exportable without a channel.
+                Add a signed webhook, Slack, Discord, SFTP, Apprise or local-folder destination. Results are still stored and exportable without a channel.
               </EmptyState>
             ) : (
               <div className="channel-list">
@@ -416,13 +427,13 @@ export default function ChannelsPage() {
               <label>Name<input name="channel_name" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} placeholder="Team alerts" required maxLength={80} /></label>
               <label>Type
                 <select name="channel_type" value={type} onChange={(e) => setType(e.target.value)}>
-                  <option value="webhook">Webhook</option><option value="slack">Slack</option><option value="discord">Discord</option>
+                  <option value="webhook">Webhook</option><option value="slack">Slack</option><option value="discord">Discord</option><option value="sftp">SFTP</option><option value="local">Local folder</option><option value="apprise">Apprise</option>
                 </select>
                 <span className="field-hint">{TYPE_COPY[type]}</span>
               </label>
-              <label>{editingId === null ? "Webhook URL" : "Replace webhook URL (optional)"}
-                <input name="channel_url" type="url" inputMode="url" spellCheck={false} value={url} onChange={(e) => setUrl(e.target.value)} placeholder={editingId === null ? "https://hooks.example.com/…" : "Leave blank to keep current URL"} required={editingId === null} />
-                <span className="field-hint">HTTPS only. Stored encrypted; never shown in full or sent to agents.</span>
+              <label>{editingId === null ? DESTINATION_FIELD[type].label : `Replace ${DESTINATION_FIELD[type].label.toLowerCase()} (optional)`}
+                <input name="channel_url" type="text" inputMode="url" spellCheck={false} value={url} onChange={(e) => setUrl(e.target.value)} placeholder={editingId === null ? DESTINATION_FIELD[type].placeholder : "Leave blank to keep current destination"} required={editingId === null} />
+                <span className="field-hint">{DESTINATION_FIELD[type].hint}</span>
               </label>
               <label>Delivery mode
                 <select name="channel_mode" value={mode} onChange={(e) => setMode(e.target.value)}>
@@ -434,14 +445,18 @@ export default function ChannelsPage() {
               <details className="advanced-fields">
                 <summary>Advanced delivery options</summary>
                 <div className="stack">
-                  <label>Custom headers (one <code>Name: value</code> per line)
-                    <textarea rows={2} value={headersText} onChange={(e) => setHeadersText(e.target.value)} placeholder={"X-Team: research\nAuthorization: Bearer …"} spellCheck={false} />
-                    <span className="field-hint">Encrypted at rest and never returned in clear text.{editingId !== null ? " Leave blank to keep saved headers." : ""}</span>
-                  </label>
-                  <label>Webhook body template (optional Jinja)
-                    <textarea rows={3} value={template} onChange={(e) => setTemplate(e.target.value)} placeholder={'{"event": "{{ event }}", "items": {{ items | tojson }}}'} spellCheck={false} />
-                    <span className="field-hint">Rendered in a sandbox with the event payload. Leave blank for the default JSON payload.</span>
-                  </label>
+                  {type === "webhook" && (
+                    <>
+                      <label>Custom headers (one <code>Name: value</code> per line)
+                        <textarea rows={2} value={headersText} onChange={(e) => setHeadersText(e.target.value)} placeholder={"X-Team: research\nAuthorization: Bearer …"} spellCheck={false} />
+                        <span className="field-hint">Encrypted at rest and never returned in clear text.{editingId !== null ? " Leave blank to keep saved headers." : ""}</span>
+                      </label>
+                      <label>Webhook body template (optional Jinja)
+                        <textarea rows={3} value={template} onChange={(e) => setTemplate(e.target.value)} placeholder={'{"event": "{{ event }}", "items": {{ items | tojson }}}'} spellCheck={false} />
+                        <span className="field-hint">Rendered in a sandbox with the event payload. Leave blank for the default JSON payload.</span>
+                      </label>
+                    </>
+                  )}
                   <div className="field-grid">
                     <label>Digest window start (UTC)<input type="time" value={digestStart} onChange={(e) => setDigestStart(e.target.value)} /></label>
                     <label>Digest window end (UTC)<input type="time" value={digestEnd} onChange={(e) => setDigestEnd(e.target.value)} /></label>
@@ -468,8 +483,9 @@ export default function ChannelsPage() {
           <section className="panel">
             <div className="panel-head"><h2>How transfers stay safe</h2></div>
             <ul className="safety-list small muted">
-              <li><strong>HTTPS only</strong> — private, loopback and credentialed URLs are rejected by default.</li>
-              <li><strong>Encrypted at rest</strong> — webhook URLs, custom headers and signing secrets are stored encrypted and masked in the UI/API.</li>
+              <li><strong>Destination-aware validation</strong> — webhooks require HTTPS and reject private/credentialed URLs by default; SFTP credentials, host-key checks and Apprise URLs are validated.</li>
+              <li><strong>Scoped local storage</strong> — local channels only write inside the configured delivery volume; traversal and outside paths are rejected.</li>
+              <li><strong>Encrypted at rest</strong> — destination URLs (including SFTP credentials and Apprise tokens), custom headers and signing secrets are stored encrypted and masked in the UI/API.</li>
               <li><strong>Signed webhooks</strong> — verify <code>X-Wraith-Signature</code> and timestamp before trusting a payload. During rotation, the previous key stays valid for the overlap window.</li>
               <li><strong>Idempotent retries</strong> — <code>X-Wraith-Delivery</code> stays stable across retries; verify and dedupe on your side.</li>
               <li><strong>Test before wiring jobs</strong> — send a test message, then attach the channel to a job.</li>

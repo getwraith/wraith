@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from anonymity.egress import get_egress
 from wraith_core.channels import (
+    mask_channel_url,
     render_webhook_template,
     webhook_headers,
 )
@@ -30,8 +31,9 @@ from wraith_core.models import (
     Run,
     utcnow,
 )
-from wraith_core.secrets import decrypt_secret, mask_webhook
+from wraith_core.secrets import decrypt_secret
 from wraith_worker import channels as old_channels
+from wraith_worker import destinations
 from wraith_worker.extract import ScrapedDocument
 
 logger = logging.getLogger(__name__)
@@ -64,10 +66,10 @@ def _old_documents(payload: Dict[str, Any]) -> List[ScrapedDocument]:
     return documents
 
 
-def _safe_error(exc_or_message: Any, url: str) -> str:
+def _safe_error(exc_or_message: Any, url: str, channel_type: str = "webhook") -> str:
     message = str(exc_or_message)
     if url:
-        message = message.replace(url, mask_webhook(url))
+        message = message.replace(url, mask_channel_url(url, channel_type))
     return message[:1000]
 
 
@@ -295,7 +297,7 @@ def deliver_event(session: Session, event: Dict[str, Any], *, secret: str, egres
                 try:
                     body = render_webhook_template(template, body_dict)
                 except ValueError as exc:
-                    error = _safe_error(exc, url)
+                    error = _safe_error(exc, url, channel.type)
                     body = b""
             else:
                 body = json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
@@ -314,10 +316,33 @@ def deliver_event(session: Session, event: Dict[str, Any], *, secret: str, egres
                 http_status = response.status_code
                 bytes_sent = len(body)
                 if http_status >= 300:
-                    error = _safe_error(f"HTTP {http_status}: {response.text[:300]}", url)
+                    error = _safe_error(f"HTTP {http_status}: {response.text[:300]}", url, channel.type)
                 else:
                     sent = len(body_dict.get("items") or [])
                     status = "ok"
+        elif channel.type in ("sftp", "local", "apprise"):
+            legacy_payload = dict(payload)
+            if not isinstance(legacy_payload.get("job"), dict):
+                legacy_payload["job"] = {"id": event.get("job_id"), "name": "Wraith job"}
+            result = destinations.deliver_destination(
+                channel.type,
+                url,
+                legacy_payload,
+                delivery_key=delivery_key,
+                mode=event.get("mode") or channel.mode,
+                test=False,
+            )
+            http_status = result.http_status
+            bytes_sent = result.bytes_sent
+            duration_ms = result.duration_ms
+            if result.status == "skipped":
+                status = "skipped"
+                sent = 0
+            elif not result.ok:
+                error = _safe_error(result.error or result.status, url, channel.type)
+            else:
+                status = "ok"
+                sent = result.items
         else:
             job = payload.get("job") or {"id": event.get("job_id"), "name": "Wraith job"}
             result = old_channels.deliver_job(
@@ -342,12 +367,12 @@ def deliver_event(session: Session, event: Dict[str, Any], *, secret: str, egres
                 status = "skipped"
                 sent = 0
             elif not result.ok:
-                error = _safe_error(result.error or result.status, url)
+                error = _safe_error(result.error or result.status, url, channel.type)
             else:
                 status = "ok"
                 sent = result.items
     except Exception as exc:
-        error = _safe_error(f"{type(exc).__name__}: {exc}", url)
+        error = _safe_error(f"{type(exc).__name__}: {exc}", url, channel.type)
     if duration_ms is None:
         duration_ms = int((time.monotonic() - started) * 1000)
 
@@ -524,7 +549,7 @@ def deliver_test(session: Session, channel_id: int, *, secret: str, egress=None)
             body = render_webhook_template(template, payload) if template else json.dumps(payload, ensure_ascii=False).encode("utf-8")
         except ValueError as exc:
             body = b""
-            error = _safe_error(exc, url)
+            error = _safe_error(exc, url, channel.type)
         if error is None:
             headers = webhook_headers(
                 secret=signing_secret,
@@ -539,10 +564,31 @@ def deliver_test(session: Session, channel_id: int, *, secret: str, egress=None)
                 http_status = response.status_code
                 bytes_sent = len(body)
                 if http_status >= 300:
-                    error = _safe_error(f"HTTP {http_status}: {response.text[:200]}", url)
+                    error = _safe_error(f"HTTP {http_status}: {response.text[:200]}", url, channel.type)
             except Exception as exc:
-                error = _safe_error(f"{type(exc).__name__}: {exc}", url)
+                error = _safe_error(f"{type(exc).__name__}: {exc}", url, channel.type)
         duration_ms = int((time.monotonic() - started) * 1000)
+    elif channel.type in ("sftp", "local", "apprise"):
+        test_payload = {
+            "event": "job.test",
+            "source": "wraith",
+            "job": job,
+            "items": [],
+        }
+        result = destinations.deliver_destination(
+            channel.type,
+            url,
+            test_payload,
+            delivery_key=delivery_key,
+            mode=channel.mode,
+            test=True,
+        )
+        http_status = result.http_status
+        error = _safe_error(result.error, url, channel.type) if result.error else None
+        bytes_sent = result.bytes_sent
+        duration_ms = result.duration_ms
+        if result.status != "ok" and not error:
+            error = result.status
     else:
         result = old_channels.deliver_job(
             {
@@ -561,7 +607,7 @@ def deliver_test(session: Session, channel_id: int, *, secret: str, egress=None)
             signing_secret=signing_secret,
         )
         http_status = result.http_status
-        error = _safe_error(result.error, url) if result.error else None
+        error = _safe_error(result.error, url, channel.type) if result.error else None
         bytes_sent = result.bytes_sent
         duration_ms = result.duration_ms
         if result.status != "ok" and not error:

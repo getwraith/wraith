@@ -536,7 +536,7 @@ def list_channels(workspace: Optional[str] = None) -> Dict[str, Any]:
 
 @_safe_tool
 def create_channel(name: str, url: str, type: str = "webhook", mode: str = "digest", enabled: bool = True, headers: Optional[Dict[str, str]] = None, template: Optional[str] = None, digest_window_start: Optional[int] = None, digest_window_end: Optional[int] = None, batch_window_minutes: int = 0, rate_limit_per_minute: int = 0, secret_expires_days: Optional[int] = None, workspace: Optional[str] = None) -> Dict[str, Any]:
-    """Create a delivery channel (Slack, Discord or generic webhook). Webhooks can add custom headers, a sandboxed Jinja body template, digest windows/batching and rate limits; headers are encrypted and never returned in clear text. Generic webhooks return a signing secret once."""
+    """Create a delivery channel: generic webhook, Slack, Discord, sftp, local folder or apprise. URLs: HTTPS for webhook/Slack/Discord; sftp://user[:password]@host[:port]/dir[?key=...&known_hosts=...] for SFTP; local://subfolder or file:///abs/path inside the attached delivery volume for local; Apprise service URLs for apprise. Webhooks can add custom headers, a sandboxed Jinja body template, digest windows/batching and rate limits; headers are encrypted and never returned in clear text. Webhook URLs/credentials are encrypted and masked. Generic webhooks return a signing secret once."""
     payload = {"name": name, "url": url, "type": type, "mode": mode, "enabled": enabled, "batch_window_minutes": batch_window_minutes, "rate_limit_per_minute": rate_limit_per_minute}
     if headers is not None:
         payload["headers"] = headers
@@ -568,7 +568,7 @@ def update_channel(
     secret_expires_days: Optional[int] = None,
     workspace: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Update a saved channel; omitted fields keep their values. A changed URL must be a valid HTTPS destination. Custom headers are encrypted and never returned in clear text."""
+    """Update a saved channel; omitted fields keep their values. A changed URL (or type) must validate for the channel type (HTTPS, SFTP, local folder inside the delivery volume, or Apprise URL). Custom headers are encrypted and never returned in clear text."""
     payload = {key: value for key, value in {
         "name": name, "url": url, "type": type, "mode": mode, "enabled": enabled,
         "headers": headers, "template": template,
@@ -581,7 +581,7 @@ def update_channel(
 
 @_safe_tool
 def test_channel(channel_id: int, workspace: Optional[str] = None) -> Dict[str, Any]:
-    """Send a one-off test message to a channel and report status, HTTP code, timing and error."""
+    """Send a one-off test message/file to a channel and report status, HTTP code (when applicable), timing and error."""
     return _payload((_api(workspace) if workspace is not None else _api()).post(f"/api/v1/channels/{channel_id}/test", {}))
 
 
