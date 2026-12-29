@@ -20,6 +20,10 @@ const MODERN_PROTOCOL = "2026-07-28";
 const LEGACY_PROTOCOL = "2025-06-18";
 const MODERN_ERROR_CODES = new Set([-32020, -32021, -32022]);
 const DEFAULT_MCP_TIMEOUT_MS = 180000;
+const CORE_TOOLS = [
+  "wraith_overview", "list_sources", "fetch_page", "validate_recipe",
+  "create_source", "refresh_sample", "validate_workflow", "create_job", "run_job",
+];
 
 const CLIENT_ORDER = [
   "opencode",
@@ -592,7 +596,7 @@ export function deriveMcpUrl(appUrl, env = process.env) {
 
 function parseArgs(argv) {
   const args = { _: [] };
-  const booleans = new Set(["yes", "print", "help", "version", "rotate", "doctor", "json", "wait"]);
+  const booleans = new Set(["yes", "print", "help", "version", "rotate", "doctor", "json", "wait", "write-instructions"]);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (!arg.startsWith("--")) { args._.push(arg); continue; }
@@ -619,6 +623,12 @@ Usage:
   wraith run <job_id> [--wait] [--timeout 120] [--json]
   wraith results <job_id> [--limit 50] [--json]
   wraith export <job_id> [--format csv|json] [--output file] [--json]
+  wraith guide [topic] [--json]
+  wraith capabilities [--json]
+  wraith recipe validate [file] [--json]
+  wraith recipe probe --url <url> [file] [--engine http|browser] [--egress-mode tor|proxies|direct] [--json]
+  wraith workflow validate [file] [--json]
+  wraith workflow preview --source-ids 1,2 [file] [--inputs JSON] [--sample-limit 100] [--json]
 
 Setup options:
   --client <id>        ${CLIENT_ORDER.join(", ")}, or auto
@@ -630,6 +640,8 @@ Setup options:
   --token <pat>        Use an existing personal token (or WRAITH_PAT) instead of logging in
   --token-label <str>  Label for the minted token (default "wraith setup")
   --rotate             Mint a new token even if the client config already has one
+  --write-instructions Write/update AGENTS.md with Wraith usage guidance for coding agents
+  --instructions-path  Override the instructions file path (default ./AGENTS.md)
   --yes                Do not ask for confirmation
   --print              Print the config instead of writing it
 
@@ -653,6 +665,12 @@ Operational commands use the MCP endpoint with modern protocol (2026-07-28) and 
   run <job_id>         Start a job run (add --wait to poll to completion)
   results <job_id>     Show the latest selected results for a job
   export <job_id>      Export latest selected results as CSV or JSON
+  guide [topic]        Read MCP guidance resources (canonical-flow, recipes, transforms, workflows, formats, egress, delivery, capabilities)
+  capabilities         Show supported extractors, transforms, formats, limits and examples
+  recipe validate      Validate a recipe with lint warnings and suggestions
+  recipe probe         Test a recipe against a URL without creating a source
+  workflow validate    Validate a workflow with lint warnings and suggestions
+  workflow preview     Preview a workflow against cached source samples
 
 Examples:
   node services/cli/wraith.mjs setup --client auto
@@ -860,6 +878,50 @@ async function setup(args) {
   }
 }
 
+const INSTRUCTIONS_START = "<!-- wraith:instructions:start -->";
+const INSTRUCTIONS_END = "<!-- wraith:instructions:end -->";
+export const WRAITH_INSTRUCTIONS = `## Wraith MCP
+
+Wraith collects public web data anonymously through MCP resources, tools and prompts. Talk about sources, jobs, runs, items, channels, delivery, samples and workflows.
+
+Before building or changing anything, read the MCP resource \`wraith://guide/canonical-flow\` (and \`wraith://capabilities\` when you need schemas, formats, limits or examples).
+
+1. Inspect the workspace with \`wraith_overview\`, then list sources and jobs to avoid duplicates.
+2. Inspect a target URL with \`fetch_page\` or \`browser_render\`, then \`analyze_page\`. Validate and probe recipes before creating a source.
+3. Confirm the access mode with the operator (Tor, proxy pool or direct) unless they already stated it; pass \`egress_mode\` explicitly and never switch modes silently.
+4. Create the source, refresh its sample, and check that the sample count is non-zero and fresh before previewing workflows.
+5. Validate and preview workflows before creating or running a job. Workflows are collection-only; there is no AI step.
+6. Prefer \`run_job\` with \`wait=true\` (or poll runs) so you report the actual outcome.
+7. Create, test or delete channels and rotate secrets only when the operator explicitly asks.
+8. After any recipe or workflow edit, re-validate and refresh stale samples before relying on previews.`;
+
+export function upsertInstructions(existing = "", block = WRAITH_INSTRUCTIONS) {
+  const wrapped = `${INSTRUCTIONS_START}\n${block.trim()}\n${INSTRUCTIONS_END}`;
+  const text = existing || "";
+  const start = text.indexOf(INSTRUCTIONS_START);
+  const end = text.indexOf(INSTRUCTIONS_END);
+  if (start !== -1 && end !== -1 && end > start) {
+    return `${text.slice(0, start)}${wrapped}${text.slice(end + INSTRUCTIONS_END.length)}`;
+  }
+  const trimmed = text.trimEnd();
+  return `${trimmed ? `${trimmed}\n\n` : ""}${wrapped}\n`;
+}
+
+async function writeInstructions(args) {
+  if (args.print) { console.log(WRAITH_INSTRUCTIONS); return; }
+  const filePath = path.resolve(args["instructions-path"] || "AGENTS.md");
+  const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : "";
+  const content = upsertInstructions(existing);
+  if (!args.yes) {
+    if (!process.stdin.isTTY) throw new Error("Refusing to write instructions without --yes in non-interactive mode. Use --print or --yes.");
+    const answer = await askVisible(`Update Wraith instructions in ${filePath}? [Y/n] `);
+    if (/^n/i.test(answer)) { console.log("Cancelled."); return; }
+  }
+  const result = writeConfigFile(filePath, content);
+  console.log(`Wrote Wraith instructions to ${filePath}.`);
+  if (result.backup) console.log(`Backup: ${result.backup}`);
+}
+
 function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
@@ -977,6 +1039,29 @@ function modernRpcError(error) {
   return result;
 }
 
+function toolResultError(message, payload) {
+  const error = new Error(message);
+  if (payload && typeof payload === "object") {
+    error.errorType = payload.error_type;
+    error.hint = payload.hint;
+    error.docsResource = payload.docs_resource;
+    error.retryable = payload.retryable;
+    error.field = payload.field;
+    error.expected = payload.expected;
+    error.details = payload;
+  }
+  return error;
+}
+
+export function formatErrorDetails(error) {
+  const lines = [];
+  if (error?.field) lines.push(`field: ${error.field}${Array.isArray(error.expected) && error.expected.length ? ` (expected: ${error.expected.join(", ")})` : ""}`);
+  if (error?.hint) lines.push(`hint: ${error.hint}`);
+  if (error?.docsResource) lines.push(`docs: ${error.docsResource}`);
+  if (error?.retryable === true) lines.push("retryable: yes");
+  return lines.join("\n");
+}
+
 function extractToolResult(result, name) {
   const content = Array.isArray(result?.content) ? result.content : [];
   const text = content.filter((part) => part.type === "text").map((part) => part.text || "").join("");
@@ -993,11 +1078,15 @@ function extractToolResult(result, name) {
     try { data = JSON.parse(text); } catch { /* keep text */ }
   }
   if (result?.isError) {
-    const message = typeof data === "object" && data?.error ? data.error : String(data || text || `MCP tool ${name} failed.`);
-    throw new Error(message);
+    let parsed = data;
+    if (typeof data === "string") {
+      try { parsed = JSON.parse(data); } catch { /* plain message */ }
+    }
+    const message = typeof parsed === "object" && parsed?.error ? parsed.error : String(data || text || `MCP tool ${name} failed.`);
+    throw toolResultError(message, parsed);
   }
   if (data && typeof data === "object" && data.ok === false) {
-    throw new Error(data.error || `MCP tool ${name} failed.`);
+    throw toolResultError(data.error || `MCP tool ${name} failed.`, data);
   }
   return data;
 }
@@ -1081,6 +1170,71 @@ async function callLegacyTool(mcpUrl, token, name, args, timeoutMs) {
     if (response.message?.error) throw modernRpcError(response.message.error);
     return extractToolResult(response.message?.result || {}, name);
   });
+}
+
+async function tryModernMethod(mcpUrl, token, method, params, timeoutMs) {
+  const named = method === "resources/read" ? params?.uri : method === "prompts/get" ? params?.name : undefined;
+  const response = await mcpPost(mcpUrl, token, {
+    jsonrpc: "2.0",
+    id: 1,
+    method,
+    params: { ...(params || {}), _meta: modernMeta() },
+  }, {
+    method,
+    toolName: named,
+    protocolVersion: MODERN_PROTOCOL,
+    timeoutMs,
+  });
+  if (response.ok) {
+    if (!response.message) throw new Error("MCP endpoint returned an empty response.");
+    if (response.message.error) throw modernRpcError(response.message.error);
+    return { done: true, value: response.message.result || {} };
+  }
+  const rpc = response.message?.error;
+  if (rpc && MODERN_ERROR_CODES.has(rpc.code)) throw modernRpcError(rpc);
+  if ([400, 404, 405].includes(response.status)) return { done: false };
+  throw mcpResponseError(response, mcpUrl);
+}
+
+async function callLegacyMethod(mcpUrl, token, method, params, timeoutMs) {
+  return withLegacySession(mcpUrl, token, timeoutMs, async ({ sessionId, protocolVersion }) => {
+    const response = await mcpPost(mcpUrl, token, {
+      jsonrpc: "2.0",
+      id: 2,
+      method,
+      params: params || {},
+    }, { sessionId, protocolVersion, timeoutMs });
+    if (!response.ok) throw mcpResponseError(response, mcpUrl);
+    if (response.message?.error) throw modernRpcError(response.message.error);
+    return response.message?.result || {};
+  });
+}
+
+export async function callMcpMethod(mcpUrl, token, method, params = {}, options = {}) {
+  const timeoutMs = Number(options.timeoutMs || DEFAULT_MCP_TIMEOUT_MS);
+  const modern = await tryModernMethod(mcpUrl, token, method, params, timeoutMs);
+  if (modern.done) return modern.value;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await callLegacyMethod(mcpUrl, token, method, params, timeoutMs);
+    } catch (error) {
+      if (attempt === 0 && error.status === 404) continue;
+      throw error;
+    }
+  }
+}
+
+function resourceText(result) {
+  const contents = Array.isArray(result?.contents) ? result.contents : [];
+  return contents.map((item) => item.text || item.blob || "").join("");
+}
+
+export async function listMcpResources(mcpUrl, token, options = {}) {
+  return callMcpMethod(mcpUrl, token, "resources/list", {}, options);
+}
+
+export async function readMcpResource(mcpUrl, token, uri, options = {}) {
+  return callMcpMethod(mcpUrl, token, "resources/read", { uri }, options);
 }
 
 export async function callMcpTool(mcpUrl, token, name, args = {}, options = {}) {
@@ -1194,7 +1348,7 @@ async function status(args) {
   const appUrl = (args["app-url"] || env.WRAITH_URL || DEFAULT_APP_URL).replace(/\/$/, "");
   const mcpUrl = args["mcp-url"] || deriveMcpUrl(appUrl, env);
   const healthUrl = mcpUrl.replace(/\/mcp\/?$/, "/healthz");
-  const report = { ok: true, app: null, mcp: null, token: null, protocol: null };
+  const report = { ok: true, app: null, mcp: null, token: null, protocol: null, versions: { cli: VERSION, server: null }, compatibility: null, capabilities: null };
   const results = [];
   for (const [name, url] of [["app", `${appUrl}/api/v1/health`], ["mcp", healthUrl]]) {
     try {
@@ -1227,9 +1381,30 @@ async function status(args) {
         serverInfo: probe.serverInfo,
         toolCount: probe.tools.length,
       };
+      report.versions.server = probe.serverInfo?.version || null;
+      const missingTools = CORE_TOOLS.filter((name) => !probe.tools.some((tool) => tool.name === name));
+      report.compatibility = { ok: missingTools.length === 0, missingTools, cliVersion: VERSION, serverVersion: report.versions.server };
       lines.push(`[ok] token: accepted by ${mcpUrl}`);
       const server = probe.serverInfo?.name ? ` · ${probe.serverInfo.name}${probe.serverInfo.version ? ` ${probe.serverInfo.version}` : ""}` : "";
       lines.push(`[ok] mcp protocol: ${probe.protocolVersion} (${probe.mode}, ${probe.tools.length} tools${server})`);
+      lines.push(`[info] versions: cli ${VERSION} · server ${report.versions.server || "unknown"}`);
+      if (missingTools.length) lines.push(`[warn] compatibility: server is missing expected tools: ${missingTools.join(", ")}`);
+      else lines.push("[ok] compatibility: all expected tools are present");
+      try {
+        const caps = await callMcpTool(mcpUrl, token, "wraith_capabilities", {}, { timeoutMs: 8000 });
+        report.capabilities = {
+          ok: true,
+          version: caps?.capability_version || null,
+          extractors: Object.keys(caps?.extractors || {}),
+          transforms: Object.keys(caps?.transforms || {}),
+          workflow_step_types: caps?.workflow_step_types || [],
+          formats: caps?.formats?.archives ? Object.keys(caps.formats) : [],
+        };
+        lines.push(`[ok] capabilities: ${report.capabilities.version || "unknown"} (${report.capabilities.extractors.length} extractors, ${report.capabilities.transforms.length} transforms, ${report.capabilities.workflow_step_types.length} workflow steps)`);
+      } catch (error) {
+        report.capabilities = { ok: false, error: error.message };
+        lines.push(`[info] capabilities: unavailable (${error.message})`);
+      }
     } catch (error) {
       report.token = { ok: false, error: error.message, status: error.status };
       lines.push(`[fail] token: rejected by ${mcpUrl} ${error.message || ""}`.trim());
@@ -1326,6 +1501,170 @@ async function operational(command, args) {
   }
 }
 
+function resolveGuideUri(topic) {
+  const value = String(topic || "").trim();
+  if (!value) return "";
+  if (value.startsWith("wraith://")) return value;
+  if (value === "capabilities") return "wraith://capabilities";
+  if (value.startsWith("examples/")) return `wraith://${value}`;
+  if (value.startsWith("example-")) return `wraith://examples/${value.slice(8)}`;
+  return `wraith://guide/${value}`;
+}
+
+function printSuggestions(data) {
+  for (const item of data?.suggestions || []) {
+    const severity = item.severity || "info";
+    const field = item.field ? ` (${item.field})` : "";
+    console.log(`  [${severity}] ${item.code}${field}: ${item.message}`);
+    if (item.docs_resource) console.log(`    docs: ${item.docs_resource}`);
+    if (item.example !== undefined) console.log(`    example: ${JSON.stringify(item.example)}`);
+  }
+}
+
+function printValidation(kind, data) {
+  const errors = Array.isArray(data?.errors) ? data.errors : [];
+  const warnings = Array.isArray(data?.warnings) ? data.warnings : [];
+  if (errors.length) {
+    console.log(`${kind} has ${errors.length} error(s):`);
+    for (const error of errors) console.log(`  - ${error}`);
+  } else {
+    console.log(`${kind} is valid.`);
+  }
+  if (warnings.length) {
+    console.log(`Warnings (${warnings.length}):`);
+    for (const warning of warnings) console.log(`  - ${warning}`);
+  }
+  const suggestions = Array.isArray(data?.suggestions) ? data.suggestions : [];
+  if (suggestions.length) {
+    console.log(`Suggestions (${suggestions.length}):`);
+    printSuggestions(data);
+  }
+  if (data?.docs_resource) console.log(`Docs: ${data.docs_resource}`);
+}
+
+function readTextInput(args, index) {
+  if (args.recipe !== undefined) return String(args.recipe);
+  if (args.workflow !== undefined) return String(args.workflow);
+  if (args.file) return fs.readFileSync(path.resolve(args.file === "-" ? 0 : args.file), "utf8");
+  const target = args._[index];
+  if (target && target !== "-") return fs.readFileSync(path.resolve(target), "utf8");
+  return fs.readFileSync(0, "utf8");
+}
+
+function parseSourceIds(raw) {
+  const ids = String(raw || "").split(",").map((part) => Number(part.trim())).filter((id) => Number.isInteger(id) && id > 0);
+  if (!ids.length) throw new Error("Pass --source-ids with one or more numeric source IDs (for example --source-ids 1,2).");
+  return ids;
+}
+
+async function guideCommand(args) {
+  const { mcpUrl, token } = operationalContext(args);
+  const topic = args._[1] || "";
+  if (!topic) {
+    const listed = await listMcpResources(mcpUrl, token, { timeoutMs: 15000 });
+    if (args.json) return printJson(listed);
+    const resources = listed?.resources || [];
+    console.log("Wraith guidance resources:");
+    for (const item of resources) console.log(`  ${item.uri}${item.title ? ` — ${item.title}` : ""}`);
+    console.log("\nRead one with: wraith guide <topic> (for example: wraith guide canonical-flow)");
+    return;
+  }
+  const uri = resolveGuideUri(topic);
+  const result = await readMcpResource(mcpUrl, token, uri, { timeoutMs: 15000 });
+  if (args.json) return printJson(result);
+  process.stdout.write(resourceText(result));
+  if (!resourceText(result).endsWith("\n")) process.stdout.write("\n");
+}
+
+async function capabilitiesCommand(args) {
+  const { mcpUrl, token } = operationalContext(args);
+  const data = await callMcpTool(mcpUrl, token, "wraith_capabilities", {}, { timeoutMs: 15000 });
+  if (args.json) return printJson(data);
+  console.log(`Capability version: ${data?.capability_version || "unknown"}`);
+  console.log("\nExtractors:");
+  for (const [name, meta] of Object.entries(data?.extractors || {})) console.log(`  ${name}: ${meta.description || meta.label || ""}`);
+  console.log("\nTransforms:");
+  for (const [name, meta] of Object.entries(data?.transforms || {})) {
+    console.log(`  ${name}${meta.options ? " (options)" : ""}: ${meta.description || ""}`);
+  }
+  if (data?.transforms?.extract_lines?.option_schema) {
+    console.log("  extract_lines options:");
+    for (const [name, meta] of Object.entries(data.transforms.extract_lines.option_schema)) {
+      console.log(`    ${name}: ${meta.type || "string"}${meta.required ? " (required)" : ""} — ${meta.description || ""}`);
+    }
+  }
+  console.log(`\nWorkflow step types: ${(data?.workflow_step_types || []).join(", ")}`);
+  console.log(`File formats: archives=${(data?.formats?.archives || []).join(", ")}; documents=${(data?.formats?.documents || []).join(", ")}`);
+  console.log("\nEgress modes:");
+  for (const [name, description] of Object.entries(data?.egress?.modes || {})) console.log(`  ${name}: ${description}`);
+  console.log(`\nResources: ${Object.keys(data?.resources || {}).join(", ")}`);
+  console.log(`Examples: ${Object.keys(data?.examples || {}).join(", ")}`);
+}
+
+async function recipeWorkflowCommand(command, args) {
+  const sub = args._[1] || "";
+  const { mcpUrl, token } = operationalContext(args);
+  const call = (name, payload) => callMcpTool(mcpUrl, token, name, payload);
+  if (command === "recipe" && sub === "validate") {
+    const recipe = readTextInput(args, 2);
+    const data = await call("validate_recipe", { recipe });
+    if (args.json) return printJson(data);
+    printValidation("Recipe", data);
+    if (data?.ok === false || (data?.errors || []).length) process.exitCode = 1;
+    return;
+  }
+  if (command === "recipe" && sub === "probe") {
+    if (!args.url) throw new Error("recipe probe needs --url <url>.");
+    const recipe = readTextInput(args, 2);
+    const engine = String(args.engine || "http");
+    const egressMode = String(args["egress-mode"] || args.egress || "tor");
+    const data = await call("probe_recipe", { url: args.url, recipe, engine, egress_mode: egressMode });
+    if (args.json) return printJson(data);
+    console.log(`Probe: ${data?.count ?? 0} item(s), route: ${Array.isArray(data?.route) ? data.route.join(" -> ") : (data?.route || "n/a")}`);
+    for (const warning of data?.warnings || []) console.log(`  warning: ${warning}`);
+    for (const item of (data?.sample_items || data?.items || data?.samples || []).slice(0, 5)) {
+      console.log(`  - ${item.title || item.url || JSON.stringify(item)}`);
+    }
+    return;
+  }
+  if (command === "workflow" && sub === "validate") {
+    const workflow = readTextInput(args, 2);
+    const data = await call("validate_workflow", { workflow });
+    if (args.json) return printJson(data);
+    printValidation("Workflow", data);
+    if (data?.ok === false || (data?.errors || []).length) process.exitCode = 1;
+    return;
+  }
+  if (command === "workflow" && sub === "preview") {
+    const workflow = readTextInput(args, 2);
+    const sourceIds = parseSourceIds(args["source-ids"]);
+    let inputs = {};
+    if (args.inputs) {
+      try { inputs = JSON.parse(args.inputs); } catch { throw new Error("--inputs must be valid JSON."); }
+    }
+    const sampleLimit = Number(args["sample-limit"] || 100);
+    const data = await call("preview_workflow", { workflow, source_ids: sourceIds, inputs, sample_limit: sampleLimit });
+    if (args.json) return printJson(data);
+    const counts = data?.counts || data?.steps || data?.preview || [];
+    if (Array.isArray(counts)) {
+      for (const step of counts) {
+        const id = step.id || step.step || "step";
+        const input = step.in ?? step.input ?? step.before ?? "?";
+        const output = step.out ?? step.output ?? step.after ?? "?";
+        console.log(`  ${id}: ${input} -> ${output}`);
+      }
+    }
+    console.log(`Preview: ${data?.count ?? data?.final_count ?? data?.items_out ?? "?"} item(s) after workflow.`);
+    for (const warning of data?.warnings || []) console.log(`  warning: ${warning}`);
+    if ((data?.sample_stale_sources || []).length) {
+      console.log(`  stale samples: ${data.sample_stale_sources.join(", ")} — run refresh_sample before creating a job.`);
+    }
+    if (data?.docs_resource) console.log(`Docs: ${data.docs_resource}`);
+    return;
+  }
+  throw new Error(`Unknown ${command} subcommand "${sub}". Use validate or ${command === "recipe" ? "probe" : "preview"}.`);
+}
+
 async function uninstall(args) {
   const env = process.env;
   let clientId = args.client || env.WRAITH_CLIENT || "auto";
@@ -1374,9 +1713,16 @@ export async function main(argv) {
   const command = args._[0] || "";
   if (args.version) { console.log(VERSION); return; }
   if (args.help || !command || command === "help") { console.log(helpText()); return; }
-  if (command === "setup") return setup(args);
+  if (command === "setup") {
+    await setup(args);
+    if (args["write-instructions"]) return writeInstructions(args);
+    return;
+  }
   if (command === "status" || command === "doctor") return status(args);
   if (command === "uninstall") return uninstall(args);
+  if (command === "guide") return guideCommand(args);
+  if (command === "capabilities") return capabilitiesCommand(args);
+  if (command === "recipe" || command === "workflow") return recipeWorkflowCommand(command, args);
   if (["sources", "jobs", "run", "results", "export"].includes(command)) return operational(command, args);
   throw new Error(`Unknown command "${command}". Run wraith --help.`);
 }

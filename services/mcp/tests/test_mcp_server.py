@@ -165,7 +165,7 @@ def test_remote_mcp_supports_modern_stateless_protocol(monkeypatch):
             json=_modern_body("tools/list"),
         )
         assert listed.status_code == 200, listed.text
-        assert len(listed.json()["result"]["tools"]) == 37
+        assert len(listed.json()["result"]["tools"]) == 38
 
 
 def test_remote_mcp_validates_origin_and_host(monkeypatch):
@@ -283,3 +283,35 @@ def test_remote_mcp_enforces_workspace_scoped_tokens(monkeypatch):
         assert default.status_code == 200 and default.headers["x-forwarded-workspace"] == "1"
         denied = client.post("/mcp", headers={"Authorization": "Bearer wraith_pat_all", "X-Wraith-Workspace": "99"})
         assert denied.status_code == 403
+
+
+def test_remote_mcp_serves_guidance_resources_and_prompts_modern_protocol(monkeypatch):
+    import wraith_mcp.remote as remote
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(remote.RemoteMCPAuthMiddleware, "_verify_personal_token", lambda self, supplied: {"user": "u", "role": "viewer", "permissions": ["workspace:read"], "user_id": 1} if supplied == "wraith_pat_modern" else None)
+    app = remote.create_remote_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        for method, params in (("resources/list", {}), ("prompts/list", {})):
+            response = client.post(
+                "/mcp",
+                headers=_modern_headers("wraith_pat_modern", method),
+                json=_modern_body(method, {**params, "_meta": _modern_meta()}),
+            )
+            assert response.status_code == 200, response.text
+            result = response.json()["result"]
+            assert "resources" in result if method == "resources/list" else "prompts" in result
+        read = client.post(
+            "/mcp",
+            headers={**_modern_headers("wraith_pat_modern", "resources/read"), "Mcp-Name": "wraith://guide/canonical-flow"},
+            json=_modern_body("resources/read", {"uri": "wraith://guide/canonical-flow", "_meta": _modern_meta()}),
+        )
+        assert read.status_code == 200, read.text
+        assert "create_source" in read.json()["result"]["contents"][0]["text"]
+        prompt = client.post(
+            "/mcp",
+            headers={**_modern_headers("wraith_pat_modern", "prompts/get"), "Mcp-Name": "build_scraper"},
+            json=_modern_body("prompts/get", {"name": "build_scraper", "arguments": {"url": "https://example.com"}, "_meta": _modern_meta()}),
+        )
+        assert prompt.status_code == 200, prompt.text
+        assert "canonical" in prompt.json()["result"]["messages"][0]["content"]["text"]
