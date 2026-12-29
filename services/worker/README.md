@@ -104,6 +104,13 @@ article. Tune archive limits for the source (for example, real arXiv bundles
 often include figures, so the example raises the compressed/total envelope while
 keeping selected `.tex` limits tight; check `EGRESS_MAX_BYTES`, default 25 MB).
 
+Known limitations: RAR archives and password-protected ZIP/7z archives are not
+supported; nested archives inside archives are skipped by default; image-only
+PDFs need OCR downstream; HTML/RTF are not converted; Office macro-enabled and
+embedded-object containers are skipped; deep JSON/XML validation is skipped
+above 1 MB to bound memory; malicious-content scanning is heuristic, not an
+antivirus guarantee.
+
 Scheduled runs use
 `WRAITH_RUN_TIMEOUT_SECONDS` (default `1800`; `0` disables the timeout) so a
 paced source is not cut off mid-run.

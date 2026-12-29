@@ -1,82 +1,92 @@
 # Wraith roadmap
 
-## Multi-workspace content structure
+## Current features
 
-Today Wraith runs as one shared workspace per instance, with per-user ownership
-on sources, jobs/workflows and channels. The next structural step is to let a
-team create and switch between multiple workspaces inside one deployment, where
-each workspace contains its own sources, jobs, runs, items, channels, invites,
-tokens/scopes and delivery log.
+### Collection and extraction
 
-### Data model
+- MCP-first sources built by an agent over remote MCP with personal tokens or
+  OAuth/SSO; web UI for inspection, exports and manual edits.
+- Extractors: HTTP + CSS, stealth browser, sitemap, JSON API and Atom/RSS/XML
+  feeds.
+- Versioned recipes with custom fields, regex/group, transforms, `follow` /
+  `article_fields`, JSON-LD and pagination.
+- Generic per-item `files` stage for attachments, archives and documents:
+  - archives/compression: ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, TAR.LZMA,
+    TAR.ZST, plus single GZIP, BZIP2, XZ, LZMA and ZSTD;
+  - documents: DOCX, XLSX, PPTX, ODT, ODS, EPUB and text-based PDF;
+  - structured/plain text: UTF-8, CSV, TSV, JSONL/NDJSON, JSON and XML;
+  - transforms including `tex_comments`;
+  - safe bounded in-memory processing, optional malware heuristics
+    (`files.scan`), path-traversal/symlink protection and clear skip warnings.
+- Source-level request throttling: start-to-start interval, max concurrency and
+  per-run request budget; configurable long-run timeout
+  (`WRAITH_RUN_TIMEOUT_SECONDS`).
+- Live-tested, licensed example recipes and fixtures (`examples/`) with a live
+  format check through Wraith egress (`scripts/live_format_check.py`).
 
-- Promote `workspace` to a first-class table with `id`, `name`, `slug`, `owner_id`,
-  `created_at`, `updated_at`, `archived_at`.
-- Add `workspace_id` (non-null FK, indexed) to:
-  - `sources`, `source_revisions`, `sample_snapshots`
-  - `items`, `runs`, `run_sources`
-  - `jobs`, `job_revisions`, `job_sources`, `job_channels`
-  - `channels`, `deliveries`, `outbox_events`
-  - `audit_events`, `user_invites`, `oauth_clients`, `oauth_codes`
-- Add a `workspace_members` join table (`workspace_id`, `user_id`, `role`,
-  `permissions`, `created_at`) so a user can have different RBAC roles in
-  different workspaces.
-- Scope `api_tokens` to a workspace (or allow a token to be limited to one
-  workspace / all accessible workspaces).
-- Migration: create a default workspace, backfill every existing row to it,
-  backfill membership from the existing users table, then make `workspace_id`
-  non-null. Keep the default workspace for single-workspace deployments.
+### Workflows, jobs and data
 
-### Authorization and isolation
+- Collection-only versioned workflows: filter, set, dedupe, sort, limit,
+  condition and sandboxed Python; no in-workflow AI enrichment.
+- Jobs with schedules, manual runs, retries/cancellation, run correlation,
+  revision restore, persistent results and CSV/JSON exports.
+- Multiple workspaces per instance with isolated sources, jobs, runs, items,
+  channels, invites, tokens, audit events and per-workspace RBAC roles.
 
-- Resolve the active workspace for every authenticated request (`/w/:id` web
-  routes, API header/path or token-selected workspace, MCP context/tool
-  argument).
-- Enforce workspace scoping in every query and in RBAC permission checks;
-  never rely on UI filtering alone.
-- Delegated workspace admins can manage members/invites/SSO mappings for their
-  workspace without being instance-wide admins.
-- Keep instance-level operations (OIDC provider env config, proxy pool policy,
-  global settings, instance owner) separate from workspace-level operations.
+### Delivery
 
-### API, MCP and UI
+- HTTPS-only signed generic webhooks (HMAC-SHA256, rotation overlap,
+  timestamp/delivery headers, custom headers and sandboxed body templates),
+  Slack and Discord incoming webhooks.
+- Digest/per-item modes, UTC digest windows, cross-run batching windows,
+  per-channel rate limits, durable retries, delivery health, search/filter,
+  CSV/JSON export of delivery logs, channel duplication/transfer and
+  secret-expiry reminders.
+- First-run setup wizard, invitations, OIDC SSO, SCIM offboarding, ownership
+  handover and audit logging.
 
-- Workspace CRUD and membership APIs; workspace switcher in the app shell;
-  `/settings/workspaces`; workspace-scoped Settings pages.
-- Include `workspace_id` in API payloads and `workspace` context in MCP
-  responses; add workspace selection to `wraith_overview`/tools and OAuth
-  consent.
-- Make job/source/channel name uniqueness per workspace rather than global.
-- Scope delivery log, audit log, MCP tokens, invites, and OAuth tokens per
-  workspace.
-- Add tests for cross-workspace access denial, membership role matrix, workspace
-  deletion/archival, and MCP token scoping.
+### Operations
 
-## Ownership and offboarding follow-ups
+- Single all-in-one Docker image (web, API, MCP, scheduler, PostgreSQL, Tor,
+  nginx) or composable Compose stack, plus Helm chart, pinned release workflow,
+  workspace backup/restore helpers and smoke/browser tests.
+- Collection-only egress boundary: Tor default over SOCKS5 with fail-closed
+  behaviour, vetted proxy pool with per-source selection, explicit direct
+  override and request pacing.
+- Companion CLI (`@getwraith/cli`) for MCP client setup/status and API
+  operations.
 
-- Add an admin offboarding flow with a target user picker (transfer to another
-  workspace admin/member rather than only “to me”/acting admin).
-- Show owned-resource counts and an orphaned-resource view for disabled users.
-- Consider scheduled/SCIM-driven offboarding: on IdP deprovision, disable user
-  and queue ownership handover to the workspace owner.
-- Audit and test deleting users who own sources referenced by jobs/channels and
-  ensure historical runs/results remain intact after handover.
-- Consider per-resource transfer/duplicate actions from Sources, Jobs and
-  Delivery detail pages once workspaces are separate.
+## Open roadmap
 
-## Channel and delivery enhancements
+### Delivery channel expansion
 
-- Optional email channel (SMTP) with per-workspace sender configuration.
-- Custom webhook headers/templates with explicit secrets management.
-- Delivery digest schedules/batching windows and per-channel rate limits.
-- Receiver signature rotation overlap window (dual-key verification) and
-  automatic secret-expiry reminders.
-- Delivery search/filter by date range and export of delivery logs.
+- Expand supported delivery channels with an all-in-one notification fan-out
+  such as **Apprise** as an optional channel/adapter backend. This should expose
+  destinations like email/SMTP, Microsoft Teams, Telegram, Matrix, Mattermost,
+  Pushover, ntfy, Gotify and other Apprise-supported services without adding a
+  custom integration for every provider.
+- Keep channel configuration per workspace with encrypted credentials/secrets,
+  explicit operator opt-in for outbound services, test delivery, rate limits,
+  delivery health and consistent retry/audit behaviour.
+- Preserve existing native signed webhooks, Slack and Discord channels; Apprise
+  should be additive and optional, not a dependency for core delivery.
+- Document supported Apprise destinations, security/credential handling,
+  network-egress behaviour and any services that require callbacks or special
+  hosting.
 
-## Operations and releases
+### File formats follow-ups
 
-- Add a Helm chart / compose release bundle with pinned image versions and an
-  upgrade guide.
-- Add workspace backup/restore helper scripts.
-- Add browser-level E2E tests for first-run setup, invites, SSO bootstrap and
-  workspace switching once multi-workspace lands.
+- Optional RAR support (requires external `unrar`/libarchive) and
+  password-protected archive support only if key handling can be made safe.
+- Opt-in recursive nested-archive extraction with depth/member/byte limits.
+- OCR for image-only/scanned PDFs and optional HTML/RTF-to-text conversion.
+- Richer structured-text extractors (CSV/TSV column mapping, JSON/JSONL path
+  selection) and optional Parquet/Arrow support.
+
+### Platform and operations
+
+- Per-workspace quotas/retention policies and cross-workspace import/export.
+- Additional scheduled/SCIM-driven ownership handover automation and orphaned
+  resource dashboards.
+- Further deployment targets and observability integrations beyond the current
+  all-in-one/Compose/Helm releases.
