@@ -25,6 +25,7 @@ from wraith_worker.documents import (
     extract_document,
 )
 from wraith_worker.scanning import EICAR_SIGNATURE, scan_bytes, scan_filename
+from wraith_worker.stream import reader
 
 
 class ArchiveError(ValueError):
@@ -158,7 +159,7 @@ def _sniff(data: bytes) -> str:
     if len(data) >= 265 and data[257:262] == b"ustar":
         return "tar"
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:"):
+        with tarfile.open(fileobj=reader(data), mode="r:"):
             return "tar"
     except Exception:
         pass
@@ -201,7 +202,7 @@ def _read_bounded(handle, limit: int, message: str) -> bytes:
 
 def _gunzip_bounded(data: bytes, limit: int) -> bytes:
     try:
-        with gzip.GzipFile(fileobj=io.BytesIO(data)) as handle:
+        with gzip.GzipFile(fileobj=reader(data)) as handle:
             return _read_bounded(handle, limit, "Archive exceeds the maximum uncompressed size.")
     except ArchiveError:
         raise
@@ -211,7 +212,7 @@ def _gunzip_bounded(data: bytes, limit: int) -> bytes:
 
 def _bunzip2_bounded(data: bytes, limit: int) -> bytes:
     try:
-        with bz2.BZ2File(io.BytesIO(data), "rb") as handle:
+        with bz2.BZ2File(reader(data), "rb") as handle:
             return _read_bounded(handle, limit, "Archive exceeds the maximum uncompressed size.")
     except ArchiveError:
         raise
@@ -222,9 +223,9 @@ def _bunzip2_bounded(data: bytes, limit: int) -> bytes:
 def _unxz_bounded(data: bytes, limit: int, alone: bool = False) -> bytes:
     try:
         if alone:
-            with lzma.LZMAFile(io.BytesIO(data), "rb", format=lzma.FORMAT_ALONE) as handle:
+            with lzma.LZMAFile(reader(data), "rb", format=lzma.FORMAT_ALONE) as handle:
                 return _read_bounded(handle, limit, "Archive exceeds the maximum uncompressed size.")
-        with lzma.LZMAFile(io.BytesIO(data), "rb") as handle:
+        with lzma.LZMAFile(reader(data), "rb") as handle:
             return _read_bounded(handle, limit, "Archive exceeds the maximum uncompressed size.")
     except ArchiveError:
         raise
@@ -239,7 +240,7 @@ def _unzstd_bounded(data: bytes, limit: int) -> bytes:
         raise ArchiveError("zstd support is not installed.") from exc
     try:
         decompressor = zstandard.ZstdDecompressor()
-        with decompressor.stream_reader(io.BytesIO(data)) as handle:
+        with decompressor.stream_reader(reader(data)) as handle:
             return _read_bounded(handle, limit, "Archive exceeds the maximum uncompressed size.")
     except ArchiveError:
         raise
@@ -326,7 +327,7 @@ def _read_selected_zip(
     result: ArchiveResult,
 ) -> None:
     try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
+        archive = zipfile.ZipFile(reader(data))
         infos = archive.infolist()
     except Exception:
         result.warnings.append("Malformed zip archive.")
@@ -410,7 +411,7 @@ def _read_selected_tar(
     mode: str = "r:",
 ) -> None:
     try:
-        archive = tarfile.open(fileobj=io.BytesIO(data), mode=mode)
+        archive = tarfile.open(fileobj=reader(data), mode=mode)
     except Exception:
         result.warnings.append("Malformed tar archive.")
         return
@@ -477,6 +478,91 @@ def _read_selected_tar(
                 result.files.append(prepared)
 
 
+def _read_selected_tar_stream(
+    stream,
+    include: Sequence[str],
+    exclude: Sequence[str],
+    limits: ArchiveLimits,
+    result: ArchiveResult,
+) -> None:
+    """Single-pass tar reader for non-seekable streams such as zstd."""
+    try:
+        archive = tarfile.open(fileobj=stream, mode="r|")
+    except Exception:
+        result.warnings.append("Malformed tar archive.")
+        return
+    selected = []
+    count = 0
+    total = 0
+    with archive:
+        try:
+            for member in archive:
+                count += 1
+                if count > limits.max_members:
+                    result.warnings.append("Archive has too many members.")
+                    return
+                if not member.isfile():
+                    continue
+                normalized = _normalize_member_path(member.name)
+                if normalized is None:
+                    result.warnings.append(
+                        f"Skipped unsafe archive path: {_display(member.name)}"
+                    )
+                    continue
+                projected = max(0, int(member.size or 0))
+                total += projected
+                if total > limits.max_total_bytes:
+                    result.warnings.append("Archive exceeds the maximum uncompressed size.")
+                    return
+                if limits.scan:
+                    name_threat = scan_filename(normalized)
+                    if name_threat:
+                        result.warnings.append(
+                            f"Skipped suspicious archive member: {_display(normalized)} ({name_threat})"
+                        )
+                        continue
+                if not _selected_path(normalized, include, exclude):
+                    continue
+                if projected > limits.max_file_bytes:
+                    result.warnings.append(f"Skipped oversized file: {_display(normalized)}")
+                    continue
+                try:
+                    extracted = archive.extractfile(member)
+                    if extracted is None:
+                        continue
+                    content = extracted.read(limits.max_file_bytes + 1)
+                except Exception:
+                    result.warnings.append(
+                        f"Could not read archive member: {_display(normalized)}"
+                    )
+                    continue
+                if len(content) > limits.max_file_bytes:
+                    result.warnings.append(f"Skipped oversized file: {_display(normalized)}")
+                    continue
+                selected.append((normalized, content))
+        except Exception:
+            result.warnings.append("Malformed tar archive.")
+            return
+    selected.sort(key=lambda pair: pair[0])
+    if not selected:
+        result.warnings.append("No archive files matched the selection.")
+        return
+    if len(selected) > limits.max_files:
+        result.warnings.append(
+            f"Selected file limit reached; kept the first {limits.max_files} file(s)."
+        )
+        selected = selected[: limits.max_files]
+    read_total = 0
+    for name, content in selected:
+        read_total += len(content)
+        if read_total > limits.max_total_bytes:
+            result.warnings.append("Archive exceeds the maximum uncompressed size.")
+            return
+        prepared = _prepare_content(name, content, limits, result.warnings)
+        if prepared is not None:
+            result.files.append(prepared)
+
+
 def _read_selected_7z(
     data: bytes,
     include: Sequence[str],
@@ -491,7 +577,7 @@ def _read_selected_7z(
         result.warnings.append("7z support is not installed.")
         return
     try:
-        archive = py7zr.SevenZipFile(io.BytesIO(data), mode="r")
+        archive = py7zr.SevenZipFile(reader(data), mode="r")
     except Exception:
         result.warnings.append("Malformed 7z archive.")
         return
@@ -665,7 +751,7 @@ def read_archive(
             hint = hint[:-3] or "file.txt"
         normalized = _normalize_member_path(hint) or "file.txt"
         try:
-            with gzip.GzipFile(fileobj=io.BytesIO(data)) as probe:
+            with gzip.GzipFile(fileobj=reader(data)) as probe:
                 head = probe.read(512)
         except Exception:
             warnings.append("Malformed gzip data.")
@@ -673,7 +759,7 @@ def read_archive(
         is_tar = len(head) >= 265 and head[257:262] == b"ustar"
         if not is_tar:
             try:
-                with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as probe_tar:
+                with tarfile.open(fileobj=reader(data), mode="r:gz") as probe_tar:
                     probe_tar.next()
                 is_tar = True
             except Exception:
@@ -693,7 +779,7 @@ def read_archive(
         return result
     if kind == "bzip2":
         try:
-            with bz2.BZ2File(io.BytesIO(data), "rb") as probe:
+            with bz2.BZ2File(reader(data), "rb") as probe:
                 head = probe.read(512)
         except Exception:
             warnings.append("Malformed bzip2 data.")
@@ -703,7 +789,7 @@ def read_archive(
         is_tar = len(head) >= 265 and head[257:262] == b"ustar"
         if not is_tar:
             try:
-                with tarfile.open(fileobj=io.BytesIO(data), mode="r:bz2") as probe_tar:
+                with tarfile.open(fileobj=reader(data), mode="r:bz2") as probe_tar:
                     probe_tar.next()
                 is_tar = True
             except Exception:
@@ -725,10 +811,10 @@ def read_archive(
         alone = kind == "lzma"
         try:
             if alone:
-                with lzma.LZMAFile(io.BytesIO(data), "rb", format=lzma.FORMAT_ALONE) as probe:
+                with lzma.LZMAFile(reader(data), "rb", format=lzma.FORMAT_ALONE) as probe:
                     head = probe.read(512)
             else:
-                with lzma.LZMAFile(io.BytesIO(data), "rb") as probe:
+                with lzma.LZMAFile(reader(data), "rb") as probe:
                     head = probe.read(512)
         except Exception:
             warnings.append("Malformed lzma data.")
@@ -739,7 +825,7 @@ def read_archive(
         is_tar = len(head) >= 265 and head[257:262] == b"ustar"
         if not is_tar and not alone:
             try:
-                with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as probe_tar:
+                with tarfile.open(fileobj=reader(data), mode="r:xz") as probe_tar:
                     probe_tar.next()
                 is_tar = True
             except Exception:
@@ -775,21 +861,21 @@ def read_archive(
             warnings.append("zstd support is not installed.")
             return result
         try:
-            with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)) as probe:
+            with zstandard.ZstdDecompressor().stream_reader(reader(data)) as probe:
                 head = probe.read(512)
         except Exception:
             warnings.append("Malformed zstd data.")
             return result
         is_tar = len(head) >= 265 and head[257:262] == b"ustar"
         if is_tar:
-            limit = limits.max_total_bytes + 1_048_576
-            try:
-                unpacked = _unzstd_bounded(data, limit)
-            except ArchiveError:
-                warnings.append("Archive exceeds the maximum uncompressed size.")
-                return result
             result.kind = "tar.zst"
-            _read_selected_tar(unpacked, include, exclude, limits, result)
+            try:
+                with zstandard.ZstdDecompressor().stream_reader(reader(data)) as stream:
+                    _read_selected_tar_stream(stream, include, exclude, limits, result)
+            except ArchiveError as exc:
+                warnings.append(str(exc))
+            except Exception:
+                warnings.append("Malformed zstd data.")
             return result
         result.kind = "zstd"
         hint = _compressed_filename(str(filename_hint or "file.txt"), ".zst")

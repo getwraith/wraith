@@ -60,35 +60,36 @@ def scan_bytes(data: bytes, filename: str = "") -> Optional[str]:
     if EICAR_SIGNATURE in data:
         return "EICAR test signature"
 
-    head = data[: min(len(data), _MAX_SNIFF_BYTES)]
-    if head.startswith(b"MZ") and len(head) >= 64:
+    if data.startswith(b"MZ") and len(data) >= 64:
         try:
-            pe_offset = int.from_bytes(head[60:64], "little")
+            pe_offset = int.from_bytes(data[60:64], "little")
         except Exception:
             pe_offset = -1
-        if pe_offset >= 0 and head[pe_offset : pe_offset + 4] == b"PE\x00\x00":
+        if 0 <= pe_offset and data[pe_offset : pe_offset + 4] == b"PE\x00\x00":
             return "PE executable"
     for magic, label in _EXECUTABLE_MAGICS:
-        if head.startswith(magic):
+        if data.startswith(magic):
             return label
-    if head.startswith(_OLE_MAGIC):
+    if data.startswith(_OLE_MAGIC):
         return "OLE compound document"
-    if head.startswith(b"PK\x03\x04") or head.startswith(b"PK\x05\x06") or head.startswith(b"PK\x07\x08"):
+    if data.startswith(b"PK\x03\x04") or data.startswith(b"PK\x05\x06") or data.startswith(b"PK\x07\x08"):
         return "nested archive"
     if (
-        head.startswith(b"\x1f\x8b")
-        or head.startswith(b"BZh")
-        or head.startswith(b"\xfd7zXZ\x00")
-        or head.startswith(b"\x28\xb5\x2f\xfd")
-        or head.startswith(b"7z\xbc\xaf\x27\x1c")
+        data.startswith(b"\x1f\x8b")
+        or data.startswith(b"BZh")
+        or data.startswith(b"\xfd7zXZ\x00")
+        or data.startswith(b"\x28\xb5\x2f\xfd")
+        or data.startswith(b"7z\xbc\xaf\x27\x1c")
     ):
         return "nested archive"
-    if len(head) >= 265 and head[257:262] == b"ustar":
+    if len(data) >= 265 and data[257:262] == b"ustar":
         return "nested archive"
     if _suffix(filename) in _NESTED_ARCHIVE_EXTENSIONS:
         return "nested archive"
-    if head.startswith(b"%PDF-") and any(marker in head[: min(len(head), 500_000)].lower() for marker in _PDF_ACTIVE_MARKERS):
-        return "PDF with active content"
-    if head.startswith(b"#!") or head.startswith(b"<?php"):
+    if data.startswith(b"%PDF-"):
+        # Bounded slice only for PDFs; never lower-case an entire large payload.
+        if any(marker in data[:500_000].lower() for marker in _PDF_ACTIVE_MARKERS):
+            return "PDF with active content"
+    if data.startswith(b"#!") or data.startswith(b"<?php"):
         return "interpreter script"
     return None

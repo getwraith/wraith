@@ -200,7 +200,7 @@ def test_example_recipes_are_valid():
     from pathlib import Path
 
     examples_dir = Path(__file__).resolve().parents[3] / "examples"
-    examples = sorted(examples_dir.glob("*.yaml"))
+    examples = [path for path in sorted(examples_dir.glob("*.yaml")) if path.name != "live-format-sources.yaml"]
     assert len(examples) >= 5
     for example in examples:
         script, errors = validate_script(example.read_text())

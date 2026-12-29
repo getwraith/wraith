@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from defusedxml import ElementTree as SafeET
 
+from wraith_worker.stream import reader as bytes_reader
+
 
 TEXT_EXTENSIONS = {
     ".csv": "csv",
@@ -50,6 +52,38 @@ _DANGEROUS_DOC_EXTENSIONS = {
 
 class DocumentError(ValueError):
     pass
+
+
+class _TextCap:
+    """Accumulate text up to max_chars without building unbounded strings."""
+
+    def __init__(self, max_chars: int) -> None:
+        self.max_chars = max(1, int(max_chars))
+        self.used = 0
+        self.truncated = False
+
+    def take(self, value: str) -> str:
+        if not value:
+            return ""
+        if self.used >= self.max_chars:
+            self.truncated = True
+            return ""
+        room = self.max_chars - self.used
+        if len(value) > room:
+            value = value[:room]
+            self.truncated = True
+        self.used += len(value)
+        return value
+
+    @property
+    def full(self) -> bool:
+        return self.used >= self.max_chars
+
+
+def _truncation_warning(cap: _TextCap) -> List[str]:
+    if cap.truncated:
+        return [f"Text was truncated to {cap.max_chars} characters."]
+    return []
 
 
 def _local(tag: Any) -> str:
@@ -98,7 +132,7 @@ def document_filename(kind: str, filename_hint: str = "") -> str:
 
 def _zip_info(data: bytes):
     try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
+        archive = zipfile.ZipFile(bytes_reader(data))
         names = archive.namelist()
         return archive, names
     except Exception:
@@ -212,8 +246,9 @@ def _clean_line(value: str) -> str:
     return re.sub(r"[ \t]+", " ", re.sub(r"\s*\n\s*", "\n", value)).strip()
 
 
-def _docx_text(data: bytes, limit: int) -> Tuple[str, List[str]]:
+def _docx_text(data: bytes, limit: int, max_chars: int = 100_000) -> Tuple[str, List[str]]:
     warnings: List[str] = []
+    cap = _TextCap(max_chars)
     archive, names = _zip_info(data)
     if archive is None:
         raise DocumentError("invalid DOCX container")
@@ -240,14 +275,22 @@ def _docx_text(data: bytes, limit: int) -> Tuple[str, List[str]]:
                         pieces.append("\n")
                 line = _clean_line("".join(pieces))
                 if line:
-                    paragraphs.append(line)
-        if not paragraphs:
+                    piece = cap.take(line)
+                    if piece:
+                        paragraphs.append(piece)
+                    if cap.full:
+                        break
+            if cap.full:
+                break
+        warnings.extend(_truncation_warning(cap))
+        if not paragraphs and not cap.truncated:
             warnings.append("No text found in DOCX document.")
-        return "\n".join(paragraphs), warnings
+        return "\n".join(paragraphs)[:max_chars], warnings
 
 
-def _xlsx_text(data: bytes, limit: int) -> Tuple[str, List[str]]:
+def _xlsx_text(data: bytes, limit: int, max_chars: int = 100_000) -> Tuple[str, List[str]]:
     warnings: List[str] = []
+    cap = _TextCap(max_chars)
     archive, names = _zip_info(data)
     if archive is None:
         raise DocumentError("invalid XLSX container")
@@ -328,16 +371,27 @@ def _xlsx_text(data: bytes, limit: int) -> Tuple[str, List[str]]:
                             value = raw_value
                     cells.append(value.replace("\t", " ").replace("\n", " "))
                 if any(cell != "" for cell in cells):
-                    rows_out.append("\t".join(cells))
+                    piece = cap.take("\t".join(cells))
+                    if piece:
+                        rows_out.append(piece)
+                    if cap.full:
+                        break
             if rows_out:
-                blocks.append(f"==> {sheet_name} <==\n" + "\n".join(rows_out))
-        if not blocks:
+                block = f"==> {sheet_name} <==\n" + "\n".join(rows_out)
+                piece = cap.take(block)
+                if piece:
+                    blocks.append(piece)
+            if cap.full:
+                break
+        warnings.extend(_truncation_warning(cap))
+        if not blocks and not cap.truncated:
             warnings.append("No text found in XLSX workbook.")
-        return "\n\n".join(blocks), warnings
+        return "\n\n".join(blocks)[:max_chars], warnings
 
 
-def _pptx_text(data: bytes, limit: int) -> Tuple[str, List[str]]:
+def _pptx_text(data: bytes, limit: int, max_chars: int = 100_000) -> Tuple[str, List[str]]:
     warnings: List[str] = []
+    cap = _TextCap(max_chars)
     archive, names = _zip_info(data)
     if archive is None:
         raise DocumentError("invalid PPTX container")
@@ -361,14 +415,21 @@ def _pptx_text(data: bytes, limit: int) -> Tuple[str, List[str]]:
                 for node in root.iter():
                     if _local(node.tag) == "t" and node.text:
                         lines.append(_clean_line(node.text))
-            blocks.append(f"==> Slide {index} <==\n" + "\n".join(lines))
-        if not blocks:
+            block = f"==> Slide {index} <==\n" + "\n".join(lines)
+            piece = cap.take(block)
+            if piece:
+                blocks.append(piece)
+            if cap.full:
+                break
+        warnings.extend(_truncation_warning(cap))
+        if not blocks and not cap.truncated:
             warnings.append("No slides found in PPTX presentation.")
-        return "\n\n".join(blocks), warnings
+        return "\n\n".join(blocks)[:max_chars], warnings
 
 
-def _odf_text(data: bytes, kind: str, limit: int) -> Tuple[str, List[str]]:
+def _odf_text(data: bytes, kind: str, limit: int, max_chars: int = 100_000) -> Tuple[str, List[str]]:
     warnings: List[str] = []
+    cap = _TextCap(max_chars)
     archive, names = _zip_info(data)
     if archive is None:
         raise DocumentError("invalid OpenDocument container")
@@ -409,25 +470,41 @@ def _odf_text(data: bytes, kind: str, limit: int) -> Tuple[str, List[str]]:
                     while cells and cells[-1] == "":
                         cells.pop()
                     if cells:
-                        rows_out.append("\t".join(cells))
+                        piece = cap.take("\t".join(cells))
+                        if piece:
+                            rows_out.append(piece)
+                        if cap.full:
+                            break
                 if rows_out:
-                    blocks.append(f"==> {table_name} <==\n" + "\n".join(rows_out))
-            if not blocks:
+                    block = f"==> {table_name} <==\n" + "\n".join(rows_out)
+                    piece = cap.take(block)
+                    if piece:
+                        blocks.append(piece)
+                if cap.full:
+                    break
+            warnings.extend(_truncation_warning(cap))
+            if not blocks and not cap.truncated:
                 warnings.append("No text found in ODS spreadsheet.")
-            return "\n\n".join(blocks), warnings
+            return "\n\n".join(blocks)[:max_chars], warnings
         lines: List[str] = []
         for element in root.iter():
             if _local(element.tag) in ("p", "h"):
                 text = _clean_line(_collect_text(element, skip_scripts=False))
                 if text:
-                    lines.append(text)
-        if not lines:
+                    piece = cap.take(text)
+                    if piece:
+                        lines.append(piece)
+                    if cap.full:
+                        break
+        warnings.extend(_truncation_warning(cap))
+        if not lines and not cap.truncated:
             warnings.append("No text found in ODT document.")
-        return "\n".join(lines), warnings
+        return "\n".join(lines)[:max_chars], warnings
 
 
-def _epub_text(data: bytes, limit: int) -> Tuple[str, List[str]]:
+def _epub_text(data: bytes, limit: int, max_chars: int = 100_000) -> Tuple[str, List[str]]:
     warnings: List[str] = []
+    cap = _TextCap(max_chars)
     archive, names = _zip_info(data)
     if archive is None:
         raise DocumentError("invalid EPUB container")
@@ -485,10 +562,15 @@ def _epub_text(data: bytes, limit: int) -> Tuple[str, List[str]]:
             body = next((el for el in root.iter() if _local(el.tag) == "body"), root)
             lines = _epub_lines(body)
             if lines:
-                blocks.append("\n".join(lines))
-        if not blocks:
+                piece = cap.take("\n".join(lines))
+                if piece:
+                    blocks.append(piece)
+            if cap.full:
+                break
+        warnings.extend(_truncation_warning(cap))
+        if not blocks and not cap.truncated:
             warnings.append("No text found in EPUB.")
-        return "\n\n".join(blocks), warnings
+        return "\n\n".join(blocks)[:max_chars], warnings
 
 
 def _epub_lines(element) -> List[str]:
@@ -518,7 +600,7 @@ def _pdf_text(data: bytes, filename: str, scan: bool, limit: int) -> Tuple[Optio
     try:
         from pypdf import PdfReader
 
-        reader = PdfReader(io.BytesIO(data), strict=False)
+        reader = PdfReader(bytes_reader(data), strict=False)
         if getattr(reader, "is_encrypted", False):
             warnings.append("Skipped encrypted PDF.")
             return None, warnings
@@ -570,17 +652,18 @@ def extract_document(
             suspicious = _suspicious_container(names)
             if suspicious:
                 return None, [f"Skipped suspicious document: {suspicious}."]
+    max_chars = max(1, int(getattr(limits, "max_output_chars", 100_000)))
     try:
         if kind == "docx":
-            return _docx_text(data, xml_limit)
+            return _docx_text(data, xml_limit, max_chars)
         if kind == "xlsx":
-            return _xlsx_text(data, xml_limit)
+            return _xlsx_text(data, xml_limit, max_chars)
         if kind == "pptx":
-            return _pptx_text(data, xml_limit)
+            return _pptx_text(data, xml_limit, max_chars)
         if kind in ("odt", "ods"):
-            return _odf_text(data, kind, xml_limit)
+            return _odf_text(data, kind, xml_limit, max_chars)
         if kind == "epub":
-            return _epub_text(data, xml_limit)
+            return _epub_text(data, xml_limit, max_chars)
     except DocumentError as exc:
         return None, [f"Could not read {kind.upper()} document: {exc}."]
     except Exception:
@@ -588,35 +671,48 @@ def extract_document(
     return None, [f"Unsupported document format: {kind}."]
 
 
-def classify_text(name: str, text: str) -> Tuple[str, Optional[str]]:
-    """Classify structured text formats and validate JSON/XML safely."""
+def classify_text(
+    name: str, text: str, validate_limit: int = 1_000_000
+) -> Tuple[str, Optional[str]]:
+    """Classify structured text formats and validate JSON/XML safely.
+
+    Deep validation is skipped for huge payloads to avoid building large parse
+    trees; format selection still uses the filename/content shape.
+    """
     lower = str(name or "").lower()
     suffix = "." + lower.rsplit(".", 1)[-1] if "." in lower.rsplit("/", 1)[-1] else ""
     expected = TEXT_EXTENSIONS.get(suffix)
+    deep_ok = len(text) <= validate_limit
     if expected == "xml":
-        try:
-            SafeET.fromstring(text)
-        except Exception:
-            return "xml", "Invalid or unsafe XML."
+        if deep_ok:
+            try:
+                SafeET.fromstring(text)
+            except Exception:
+                return "xml", "Invalid or unsafe XML."
         return "xml", None
     if expected == "json":
-        try:
-            json.loads(text)
-        except Exception:
-            return "json", "Invalid JSON."
+        if deep_ok:
+            try:
+                json.loads(text)
+            except Exception:
+                return "json", "Invalid JSON."
         return "json", None
     if expected == "jsonl":
-        for line in text.splitlines():
-            if not line.strip():
-                continue
-            try:
-                json.loads(line)
-            except Exception:
-                return "jsonl", "Invalid JSON Lines."
+        if deep_ok:
+            for line in io.StringIO(text):
+                if not line.strip():
+                    continue
+                try:
+                    json.loads(line)
+                except Exception:
+                    return "jsonl", "Invalid JSON Lines."
         return "jsonl", None
     if expected in ("csv", "tsv"):
         try:
-            list(csv.reader(io.StringIO(text), delimiter="," if expected == "csv" else "\t"))
+            sample = io.StringIO(text[: validate_limit])
+            for index, _row in enumerate(csv.reader(sample, delimiter="," if expected == "csv" else "\t")):
+                if index >= 100:
+                    break
         except csv.Error:
             return expected, f"Invalid {expected.upper()} file."
         return expected, None

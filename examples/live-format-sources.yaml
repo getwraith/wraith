@@ -1,0 +1,184 @@
+# Live, legally redistributable/public test data for every files-stage format.
+# Run through Wraith's egress layer with scripts/live_format_check.py.
+# Licenses are recorded from the upstream repositories/data packages.
+sources:
+  - format: bzip2
+    url: "https://raw.githubusercontent.com/apache/commons-compress/master/src/test/resources/bla.txt.bz2"
+    filename: "bla.txt.bz2"
+    expected_kind: bzip2
+    expect: "Hallo"
+    source: "Apache Commons Compress test resources"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+  - format: tar.bz2
+    url: "https://raw.githubusercontent.com/apache/commons-compress/master/src/test/resources/bla.tar.bz2"
+    filename: "bla.tar.bz2"
+    include: ["**/test2.xml"]
+    expected_kind: tar.bz2
+    expect: "meinxml"
+    source: "Apache Commons Compress test resources"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+  - format: xz
+    url: "https://raw.githubusercontent.com/tukaani-project/xz/master/tests/files/good-1-check-crc32.xz"
+    filename: "hello.txt.xz"
+    expected_kind: xz
+    expect: "World!"
+    source: "XZ Utils test files"
+    license: "0BSD"
+    license_url: "https://raw.githubusercontent.com/tukaani-project/xz/master/COPYING"
+  - format: tar.xz
+    url: "https://raw.githubusercontent.com/apache/commons-compress/master/src/test/resources/bla.tar.xz"
+    filename: "bla.tar.xz"
+    include: ["**/test2.xml"]
+    expected_kind: tar.xz
+    expect: "meinxml"
+    source: "Apache Commons Compress test resources"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+  - format: lzma
+    url: "https://raw.githubusercontent.com/tukaani-project/xz/master/tests/files/good-unknown_size-with_eopm.lzma"
+    filename: "hello.txt.lzma"
+    expected_kind: lzma
+    expect: "World!"
+    source: "XZ Utils test files"
+    license: "0BSD"
+    license_url: "https://raw.githubusercontent.com/tukaani-project/xz/master/COPYING"
+  - format: zstd
+    url: "https://raw.githubusercontent.com/klauspost/compress/master/zstd/testdata/headers-want.json.zst"
+    filename: "headers-want.json.zst"
+    expected_kind: zstd
+    expected_file_kind: json
+    expect: "SingleSegment"
+    source: "klauspost/compress zstd testdata"
+    license: "BSD-3-Clause"
+    license_url: "https://raw.githubusercontent.com/klauspost/compress/master/LICENSE"
+  - format: tar.zst
+    url: "https://geo.mirror.pkgbuild.com/core/os/x86_64/acl-2.4.0-1-x86_64.pkg.tar.zst"
+    filename: "acl.pkg.tar.zst"
+    include: ["**/.PKGINFO"]
+    expected_kind: tar.zst
+    expect: "pkgname = acl"
+    source: "Arch Linux core acl package"
+    license: "LGPL-2.1-or-later AND GPL-2.0-or-later"
+    license_url: "https://savannah.nongnu.org/projects/acl"
+    limits:
+      max_members: 5000
+      max_archive_bytes: 5000000
+      max_total_bytes: 10000000
+  - format: 7z
+    url: "https://raw.githubusercontent.com/apache/commons-compress/master/src/test/resources/7z-hello-mhc-off-lzma2.7z"
+    filename: "hello.7z"
+    expected_kind: "7z"
+    expect: "Hello, world!"
+    source: "Apache Commons Compress test resources"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+  - format: csv
+    url: "https://raw.githubusercontent.com/apache/poi/trunk/test-data/poi-integration-handlers.csv"
+    filename: "handlers.csv"
+    expected_kind: text
+    expected_file_kind: csv
+    expect: ".xlsx"
+    source: "Apache POI test data"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+  - format: tsv
+    url: "https://raw.githubusercontent.com/vega/vega-datasets/main/data/unemployment.tsv"
+    filename: "unemployment.tsv"
+    expected_kind: text
+    expected_file_kind: tsv
+    expect: "rate"
+    source: "Vega datasets (U.S. Government public domain)"
+    license: "other-pd (U.S. Government Dataset)"
+    license_url: "https://resources.data.gov/open-licenses/"
+  - format: jsonl
+    url: "https://raw.githubusercontent.com/jqnatividad/qsv/master/resources/test/NYC311-5.jsonl"
+    filename: "NYC311-5.jsonl"
+    expected_kind: text
+    expected_file_kind: jsonl
+    expect: "Unique Key"
+    source: "qsv test data (NYC Open Data public records)"
+    license: "MIT"
+    license_url: "https://raw.githubusercontent.com/jqnatividad/qsv/master/LICENSE-MIT"
+  - format: json
+    url: "https://raw.githubusercontent.com/vega/vega-datasets/main/data/penguins.json"
+    filename: "penguins.json"
+    expected_kind: text
+    expected_file_kind: json
+    expect: "Species"
+    source: "Vega datasets Palmer Penguins"
+    license: "CC0-1.0"
+    license_url: "https://spdx.org/licenses/CC0-1.0.html"
+  - format: xml
+    url: "https://raw.githubusercontent.com/apache/poi/trunk/patch.xml"
+    filename: "patch.xml"
+    expected_kind: text
+    expected_file_kind: xml
+    expect: "xml"
+    source: "Apache POI source tree"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+  - format: docx
+    url: "https://raw.githubusercontent.com/apache/poi/trunk/test-data/document/SampleDoc.docx"
+    filename: "SampleDoc.docx"
+    expected_kind: docx
+    expected_file_kind: docx
+    expect: "I am a test document"
+    source: "Apache POI test data"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+  - format: xlsx
+    url: "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/SampleSS.xlsx"
+    filename: "SampleSS.xlsx"
+    expected_kind: xlsx
+    expected_file_kind: xlsx
+    expect: "First Sheet"
+    source: "Apache POI test data"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+  - format: pptx
+    url: "https://raw.githubusercontent.com/apache/poi/trunk/test-data/slideshow/SampleShow.pptx"
+    filename: "SampleShow.pptx"
+    expected_kind: pptx
+    expected_file_kind: pptx
+    expect: "Title of the first slide"
+    source: "Apache POI test data"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+  - format: odt
+    url: "https://raw.githubusercontent.com/tdf/odftoolkit/master/odfdom/src/test/resources/test-input/5cmtabstop.odt"
+    filename: "5cmtabstop.odt"
+    expected_kind: odt
+    expected_file_kind: odt
+    expect: "All paragraph have tab stops"
+    source: "ODF Toolkit test input"
+    license: "Apache-2.0"
+    license_url: "https://raw.githubusercontent.com/tdf/odftoolkit/master/LICENSE"
+  - format: ods
+    url: "https://raw.githubusercontent.com/apache/poi/trunk/test-data/spreadsheet/SampleSS.ods"
+    filename: "SampleSS.ods"
+    expected_kind: ods
+    expected_file_kind: ods
+    expect: "First Sheet"
+    source: "Apache POI test data"
+    license: "Apache-2.0"
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0"
+  - format: epub
+    url: "https://raw.githubusercontent.com/w3c/epubcheck/main/src/test/resources/epub3/00-minimal/files/minimal.epub"
+    filename: "minimal.epub"
+    expected_kind: epub
+    expected_file_kind: epub
+    expect: "Call me Ishmael"
+    source: "W3C EPUBCheck minimal valid EPUB fixture"
+    license: "BSD-3-Clause"
+    license_url: "https://raw.githubusercontent.com/w3c/epubcheck/main/LICENSE.md"
+  - format: pdf
+    url: "https://raw.githubusercontent.com/apache/pdfbox/trunk/pdfbox/src/test/resources/input/PDFBOX-3195.pdf"
+    filename: "PDFBOX-3195.pdf"
+    expected_kind: pdf
+    expected_file_kind: pdf
+    expect: "123"
+    source: "Apache PDFBox test input"
+    license: "Apache-2.0"
+    license_url: "https://raw.githubusercontent.com/apache/pdfbox/trunk/LICENSE.txt"

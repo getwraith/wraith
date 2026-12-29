@@ -103,7 +103,7 @@ def _render_files(
     options = dict(spec.get("options") or {})
     outputs: List[Tuple[str, str]] = []
     for selected in files:
-        text = selected.data.decode("utf-8", errors="replace")
+        text = selected.data.decode("utf-8-sig", errors="replace")
         context = dict(options)
         context["filename"] = selected.name
         rendered = apply_transforms(text, transforms, base_url, context=context) if transforms else text

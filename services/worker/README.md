@@ -61,6 +61,35 @@ ignoring escaped `%`, verbatim-like environments, inline `\verb` and tooling
 directives. It does not classify comments; filter for TODOs or review notes in
 a workflow step so operators can tune it.
 
+### Memory and archive limits
+
+All archive work stays bounded in memory by design:
+
+- `EGRESS_MAX_BYTES` caps every HTTP response (default 25 MB).
+- `files.max_archive_bytes` caps the compressed payload before parsing.
+- `files.max_uncompressed_bytes` / `max_total_bytes`, `max_file_bytes`,
+  `max_members`, `max_files` and `max_output_chars` bound decompression,
+  member selection, document text and final output.
+- Compressed tar readers stream members; tar.zst uses a single streaming pass
+  instead of materializing the decompressed archive.
+- `stream.BytesReader` wraps response bytes without copying them for zip, tar,
+  gzip, bzip2, lzma, zstd, 7z and document containers.
+- Only selected archive members are read. Documents parse bounded XML members
+  and stop accumulating text at `max_output_chars`; PDF pages/text are bounded;
+  large structured-text payloads skip expensive deep JSON/XML validation.
+- The malware scanner checks bounded slices/signatures without copying large
+  payloads.
+
+For large sources, lower `max_file_bytes`, `max_total_bytes` and
+`max_output_chars` to the smallest values that fit the expected records. A
+single selected compressed/plain file is still materialized up to
+`min(max_file_bytes, max_total_bytes)` while it is decoded and transformed.
+
+Live, licensed fixtures for every supported format are listed in
+[`examples/live-format-sources.yaml`](../../examples/live-format-sources.yaml)
+and can be fetched through Wraith egress with
+`scripts/live_format_check.py`.
+
 Live-tested example configurations for different sources and archive formats:
 
 - [`examples/arxiv-source.yaml`](../../examples/arxiv-source.yaml) — Atom feed + tar.gz source bundle + `tex_comments`

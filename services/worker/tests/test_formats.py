@@ -389,3 +389,70 @@ def test_files_stage_extracts_documents_and_structured_text_into_items():
         egress = Egress([container])
         apply_files_stage(result, {"name": "Files", "base_url": "https://example.com/"}, config, egress)
         assert result.items[0].text and expected in result.items[0].text, (filename, result.items[0].text[:200])
+
+
+def test_document_output_is_capped_during_extraction():
+    long_docx = _docx(("x" * 2000, "y" * 2000))
+    result = read_archive(
+        long_docx,
+        filename_hint="long.docx",
+        limits=ArchiveLimits(max_output_chars=100),
+    )
+    assert result.files and len(result.files[0].data) <= 100
+    assert any("truncated" in warning for warning in result.warnings)
+
+
+def test_large_structured_text_skips_expensive_deep_validation():
+    from wraith_worker.documents import classify_text
+
+    huge_xml = "<root>" + ("<item>x</item>" * 200) + "</root>"
+    assert classify_text("large.xml", huge_xml, validate_limit=10) == ("xml", None)
+    assert classify_text("large.json", '{"a": 1}', validate_limit=2) == ("json", None)
+    # Small payloads are still validated.
+    assert classify_text("bad.json", '{"a": :}', validate_limit=1000) == ("json", "Invalid JSON.")
+
+
+def test_files_stage_strips_utf8_bom_from_csv_content():
+    class Response:
+        status_code = 200
+        headers = {}
+        def __init__(self, content, url):
+            self.content = content
+            self.text = ""
+            self.url = url
+        def raise_for_status(self):
+            return None
+    class Egress:
+        last_route = "tor"
+        def request(self, method, url, **kwargs):
+            return Response(_zip([("data.csv", b"\xef\xbb\xbfname,value\nalpha,1\n")]), url)
+
+    doc = ScrapedDocument(source="Files", url="https://example.com/data.csv", title="Data", text="summary", metadata={"fields": {"item_id": "1"}})
+    result = type("Result", (), {"items": [doc], "warnings": []})()
+    config = {
+        "url": "https://example.com/{item_id}", "include": ["**/*"], "exclude": [],
+        "mode": "merge", "fields": {}, "content": {"transforms": [], "options": {}},
+        "max_archive_bytes": 1_000_000, "max_file_bytes": 1_000_000, "max_total_bytes": 1_000_000,
+        "max_members": 20, "max_files": 5, "max_output_chars": 10_000, "scan": True,
+    }
+    apply_files_stage(result, {"name": "Files", "base_url": "https://example.com/"}, config, Egress())
+    assert result.items[0].text.startswith("name,value")
+
+
+def test_live_format_manifest_covers_all_supported_formats_and_licenses():
+    import yaml
+    from pathlib import Path
+
+    manifest = yaml.safe_load((Path(__file__).resolve().parents[3] / "examples" / "live-format-sources.yaml").read_text())
+    entries = manifest["sources"]
+    required = {
+        "bzip2", "xz", "lzma", "zstd", "tar.bz2", "tar.xz", "tar.zst",
+        "7z", "csv", "tsv", "jsonl", "json", "xml",
+        "docx", "xlsx", "pptx", "odt", "ods", "epub", "pdf",
+    }
+    formats = {entry["format"] for entry in entries}
+    assert required <= formats
+    for entry in entries:
+        assert entry["url"].startswith("https://")
+        assert entry["license"] and entry["license_url"].startswith("https://")
+        assert entry["filename"] and entry["expect"]
