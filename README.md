@@ -136,24 +136,49 @@ with `docker compose -f compose.quickstart.yaml up -d`. For another host port,
 set `WRAITH_PUBLIC_URL` to match. The image is published for `linux/amd64` and
 `linux/arm64`.
 
-## Releases, upgrades and backups
+## Files, archives and document formats
 
-App releases are pinned by tag (`app-vX.Y.Z`). Production Compose deployments
-should set `WRAITH_VERSION` (see `.env.release.example` and
-[compose.release.yaml](compose.release.yaml)); a Helm chart lives in
-[`deploy/helm/wraith`](deploy/helm/wraith). See [UPGRADE.md](UPGRADE.md) for the
-upgrade and rollback procedure.
+Source recipes can follow a per-item file or archive URL through the `files`
+stage (see [`services/worker/README.md`](services/worker/README.md) and the
+live-tested [`examples/`](https://github.com/getwraith/wraith/tree/main/examples)).
+Supported payloads:
 
-Workspace-scoped logical backups use the helper scripts:
+- **Archives and compression:** ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, TAR.LZMA
+  and TAR.ZST, plus single GZIP, BZIP2, XZ, LZMA and ZSTD files.
+- **Documents:** DOCX, XLSX, PPTX, ODT, ODS, EPUB and text-based PDF.
+- **Structured and plain text:** UTF-8 text, CSV, TSV, JSONL/NDJSON, JSON and XML.
+- **Transform:** `tex_comments` extracts TeX comments with `file.tex:line:`
+  references while skipping escaped `%`, verbatim environments, inline `\verb`
+  and tooling directives; filter for review notes in a workflow.
 
-```bash
-python3 scripts/backup_workspace.py --workspace default --output backups/default.json
-python3 scripts/restore_workspace.py backups/default.json --database-url "$WRAITH_DATABASE_URL"
-```
+### Limitations and safety
 
-Backups include encrypted channel destinations, header values and signing
-secrets, so restore with the same `SESSION_SECRET` and treat backup files as
-secrets.
+- Archive and document processing is transient and bounded in memory; nothing
+  is extracted to arbitrary disk paths. Defaults include a 20 MB compressed
+  payload cap, 2 MB per-file cap, 20 MB total uncompressed cap, 500 archive
+  members, 25 selected files and 100k output characters; the per-source
+  `files.*` options adjust these limits (the egress response ceiling is
+  `EGRESS_MAX_BYTES`, default 25 MB).
+- Malformed, oversized, encrypted or suspicious files are skipped with a clear
+  warning; the rest of the source run and the original discovery item stay
+  intact. Password-protected ZIP/7z entries and **RAR** archives are not
+  supported.
+- Malicious-content scanning is a lightweight heuristic (`files.scan: true` by
+  default), not a replacement for antivirus. It skips executable/script member
+  names, PE/ELF/Mach-O/Java/WebAssembly/OLE payloads, active PDFs, nested
+  archives, macro-enabled/embedded-object documents and the EICAR test
+  signature. `files.scan: false` is an explicit operator-risk opt-out.
+- Nested archives inside archives are currently skipped rather than recursively
+  extracted. Document text extraction returns readable text only (no layout or
+  formatting); image-only/scanned PDFs need downstream OCR, and HTML/RTF are not
+  converted. Macro-enabled Office files are never executed.
+- XML payloads must be well-formed and safe (DTD/entity attacks are rejected);
+  very large JSON/XML/JSONL files skip deep validation to keep memory bounded.
+- For HTTP listings whose item URL is the archive itself, set
+  `extract.follow: false` so it is not also parsed as an HTML article.
+- Live, licensed fixtures for every format are listed in
+  [`examples/live-format-sources.yaml`](examples/live-format-sources.yaml) and
+  can be checked through egress with `scripts/live_format_check.py`.
 
 ## Documentation
 

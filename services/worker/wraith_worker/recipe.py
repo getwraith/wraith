@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -71,6 +72,462 @@ extract:
 
 def _string(value: Any) -> str:
     return str(value).strip() if value is not None else ""
+
+
+def _bounded_number(
+    value: Any,
+    label: str,
+    errors: List[str],
+    *,
+    minimum: float,
+    maximum: float,
+    integer: bool = False,
+) -> Optional[float]:
+    if isinstance(value, bool):
+        errors.append(f"`{label}` must be a number.")
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            number = float(value)
+        elif isinstance(value, str) and value.strip():
+            number = float(value.strip())
+        else:
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append(f"`{label}` must be a number.")
+        return None
+    if not math.isfinite(number):
+        errors.append(f"`{label}` must be a finite number.")
+        return None
+    if number < minimum:
+        errors.append(f"`{label}` must be at least {minimum:g}.")
+        return None
+    if number > maximum:
+        number = maximum
+    if integer:
+        return int(number)
+    return number
+
+
+def _transform_options(value: Any, label: str, errors: List[str]) -> Dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        errors.append(f"`{label}.options` must be an object.")
+        return {}
+    allowed = ("ignore_separators", "max_comments", "max_chars")
+    normalized: Dict[str, Any] = {}
+    for key, raw in value.items():
+        if key not in allowed:
+            errors.append(
+                f"`{label}.options`: unknown option {key!r}; use one of {', '.join(allowed)}."
+            )
+            continue
+        if key == "ignore_separators":
+            if not isinstance(raw, bool):
+                errors.append(f"`{label}.options.ignore_separators` must be true or false.")
+            else:
+                normalized[key] = raw
+        elif key == "max_comments":
+            number = _bounded_number(raw, f"{label}.options.max_comments", errors, minimum=1, maximum=10000, integer=True)
+            if number is not None:
+                normalized[key] = number
+        elif key == "max_chars":
+            number = _bounded_number(raw, f"{label}.options.max_chars", errors, minimum=1, maximum=1_000_000, integer=True)
+            if number is not None:
+                normalized[key] = number
+    return normalized
+
+
+def _normalise_transform_spec(
+    value: Any,
+    label: str,
+    errors: List[str],
+    *,
+    allow_empty: bool = True,
+) -> Dict[str, Any]:
+    transforms: Any = []
+    options: Any = None
+    if value is None:
+        transforms = []
+    elif isinstance(value, str):
+        transforms = [value]
+    elif isinstance(value, list):
+        transforms = value
+    elif isinstance(value, dict):
+        allowed = ("transform", "transforms", "options")
+        for key in value:
+            if key not in allowed:
+                errors.append(
+                    f"`{label}`: unknown option {key!r}; use one of {', '.join(allowed)}."
+                )
+        if "transform" in value:
+            transforms = value.get("transform")
+            if not isinstance(transforms, str):
+                errors.append(f"`{label}.transform` must be a transform name.")
+                transforms = []
+            else:
+                transforms = [transforms]
+        elif "transforms" in value:
+            transforms = value.get("transforms")
+        options = value.get("options")
+    else:
+        errors.append(f"`{label}` must be a transform name, list or object.")
+        transforms = []
+    if isinstance(transforms, str):
+        transforms = [transforms]
+    if transforms is None:
+        transforms = []
+    if not isinstance(transforms, list):
+        errors.append(f"`{label}.transforms` must be a list.")
+        transforms = []
+    names: List[str] = []
+    for name in transforms:
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"`{label}.transforms` entries must be transform names.")
+            continue
+        name = name.strip()
+        if name not in TRANSFORMS:
+            errors.append(
+                f"`{label}`: unknown transform {name!r}. "
+                f"Use one of {', '.join(sorted(TRANSFORMS))}."
+            )
+            continue
+        names.append(name)
+    if not names and not allow_empty:
+        errors.append(f"`{label}` needs at least one transform.")
+    return {
+        "transforms": names,
+        "options": _transform_options(options, label, errors),
+    }
+
+
+def _pattern_list(value: Any, label: str, errors: List[str], default: List[str]) -> List[str]:
+    if value is None:
+        return list(default)
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        errors.append(f"`{label}` must be a string or list of strings.")
+        return list(default)
+    patterns: List[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry.strip():
+            errors.append(f"`{label}` entries must be non-empty strings.")
+            continue
+        patterns.append(entry.strip())
+    return patterns
+
+
+def _validate_throttle(data: dict) -> Tuple[Optional[dict], List[str]]:
+    errors: List[str] = []
+    config = data.get("throttle")
+    if config is None:
+        return None, errors
+    if not isinstance(config, dict):
+        return None, ["`throttle` must be an object."]
+    allowed = ("min_interval_seconds", "max_concurrency", "max_requests_per_run")
+    for key in config:
+        if key not in allowed:
+            errors.append(
+                f"`throttle`: unknown option {key!r}; use one of {', '.join(allowed)}."
+            )
+    interval = _bounded_number(
+        config.get("min_interval_seconds", 0.0),
+        "throttle.min_interval_seconds",
+        errors,
+        minimum=0.0,
+        maximum=3600.0,
+    )
+    concurrency = _bounded_number(
+        config.get("max_concurrency", 1),
+        "throttle.max_concurrency",
+        errors,
+        minimum=1,
+        maximum=16,
+        integer=True,
+    )
+    max_requests = 0
+    if config.get("max_requests_per_run") is not None:
+        value = _bounded_number(
+            config.get("max_requests_per_run"),
+            "throttle.max_requests_per_run",
+            errors,
+            minimum=0,
+            maximum=10000,
+            integer=True,
+        )
+        if value is not None:
+            max_requests = int(value)
+    return {
+        "min_interval_seconds": float(interval or 0.0),
+        "max_concurrency": int(concurrency or 1),
+        "max_requests_per_run": max_requests,
+    }, errors
+
+
+def _validate_files(data: dict) -> Tuple[Optional[dict], List[str]]:
+    errors: List[str] = []
+    config = data.get("files")
+    if config is None:
+        return None, errors
+    if not isinstance(config, dict):
+        return None, ["`files` must be an object."]
+    allowed = (
+        "url", "include", "exclude", "mode", "content", "fields",
+        "max_archive_bytes", "max_file_bytes", "max_total_bytes",
+        "max_uncompressed_bytes", "max_members", "max_files", "max_output_chars",
+        "scan",
+    )
+    for key in config:
+        if key not in allowed:
+            errors.append(
+                f"`files`: unknown option {key!r}; use one of {', '.join(allowed)}."
+            )
+    url = _string(config.get("url"))
+    if not url:
+        errors.append("`files.url` is required.")
+    include = _pattern_list(config.get("include"), "files.include", errors, ["**/*"])
+    exclude = _pattern_list(config.get("exclude"), "files.exclude", errors, [])
+    mode = _string(config.get("mode") or "merge").lower()
+    if mode not in ("merge", "per_file"):
+        errors.append('`files.mode` must be "merge" or "per_file".')
+        mode = "merge"
+
+    def limit(name: str, default: int, maximum: int, minimum: int = 1) -> int:
+        value = _bounded_number(
+            config.get(name, default), f"files.{name}", errors,
+            minimum=minimum, maximum=maximum, integer=True,
+        )
+        return int(value if value is not None else default)
+
+    max_total = limit("max_total_bytes", 20_000_000, 500_000_000)
+    if "max_uncompressed_bytes" in config:
+        if "max_total_bytes" in config:
+            errors.append("`files`: use either max_total_bytes or max_uncompressed_bytes, not both.")
+        else:
+            max_total = limit("max_uncompressed_bytes", 20_000_000, 500_000_000)
+    limits = {
+        "max_archive_bytes": limit("max_archive_bytes", 20_000_000, 200_000_000),
+        "max_file_bytes": limit("max_file_bytes", 2_000_000, 100_000_000),
+        "max_total_bytes": max_total,
+        "max_members": limit("max_members", 500, 10_000),
+        "max_files": limit("max_files", 25, 500),
+        "max_output_chars": limit("max_output_chars", 100_000, 2_000_000),
+    }
+
+    fields_raw = config.get("fields")
+    fields: Dict[str, Dict[str, Any]] = {}
+    if fields_raw is not None:
+        if not isinstance(fields_raw, dict):
+            errors.append("`files.fields` must be an object.")
+            fields_raw = {}
+        for name, spec in fields_raw.items():
+            field_name = str(name).strip()
+            label = f"files.fields.{field_name}"
+            if not field_name:
+                errors.append("`files.fields` keys must be non-empty field names.")
+                continue
+            if isinstance(spec, str):
+                spec = {"transform": spec}
+            elif isinstance(spec, list):
+                spec = {"transforms": spec}
+            if not isinstance(spec, dict):
+                errors.append(f"`{label}` must be an object or transform name.")
+                continue
+            field_allowed = ("include", "exclude", "transform", "transforms", "options")
+            for key in spec:
+                if key not in field_allowed:
+                    errors.append(
+                        f"`{label}`: unknown option {key!r}; use one of {', '.join(field_allowed)}."
+                    )
+            transform_spec = _normalise_transform_spec(
+                {key: spec[key] for key in ("transform", "transforms", "options") if key in spec},
+                label,
+                errors,
+            )
+            fields[field_name] = {
+                "include": _pattern_list(spec.get("include"), f"{label}.include", errors, []) or None,
+                "exclude": _pattern_list(spec.get("exclude"), f"{label}.exclude", errors, []) or None,
+                "transforms": transform_spec["transforms"],
+                "options": transform_spec["options"],
+            }
+
+    content: Optional[Dict[str, Any]]
+    if "content" in config:
+        raw_content = config["content"]
+        if raw_content is False:
+            content = None
+        elif raw_content is None:
+            content = None if fields else {"transforms": [], "options": {}}
+        elif raw_content is True:
+            content = {"transforms": [], "options": {}}
+        elif isinstance(raw_content, dict):
+            content = _normalise_transform_spec(raw_content, "files.content", errors)
+        else:
+            errors.append("`files.content` must be false or an object with transform/options.")
+            content = {"transforms": [], "options": {}}
+    else:
+        content = None if fields else {"transforms": [], "options": {}}
+    if content is None and not fields:
+        errors.append("Add `files.content` or at least one `files.fields` entry.")
+
+    scan = config.get("scan", True)
+    if not isinstance(scan, bool):
+        errors.append("`files.scan` must be true or false.")
+        scan = True
+    normalized = {
+        "url": url,
+        "include": include,
+        "exclude": exclude,
+        "mode": mode,
+        "content": content,
+        "fields": fields,
+        "scan": scan,
+        **limits,
+    }
+    return normalized, errors
+
+
+def _normalise_feed_field(value: Any, label: str) -> Tuple[dict, List[str]]:
+    errors: List[str] = []
+    field: Dict[str, Any] = {
+        "from": [],
+        "transforms": [],
+        "options": {},
+        "regex": None,
+        "group": 0,
+        "default": "",
+    }
+    specs: List[str] = []
+    attribute: Optional[str] = None
+    raw_transforms: Any = []
+    if isinstance(value, str):
+        specs = [value]
+    elif isinstance(value, list):
+        if not all(isinstance(item, str) for item in value):
+            return field, [f"`{label}` must contain element paths."]
+        specs = list(value)
+    elif isinstance(value, dict):
+        allowed = ("from", "selector", "attribute", "attr", "transform", "transforms", "options", "regex", "group", "default")
+        for key in value:
+            if key not in allowed:
+                errors.append(
+                    f"`{label}`: unknown option {key!r}; use one of {', '.join(allowed)}."
+                )
+        raw = value.get("from", value.get("selector"))
+        if isinstance(raw, str):
+            specs = [raw]
+        elif isinstance(raw, list):
+            specs = []
+            for item in raw:
+                if isinstance(item, dict) and item.get("path"):
+                    specs.append(item)
+                elif isinstance(item, str):
+                    specs.append(item)
+                else:
+                    errors.append(f"`{label}.from` entries must be element paths.")
+        else:
+            errors.append(f"`{label}` needs `from` (an element path or list).")
+            specs = []
+        attribute = value.get("attribute", value.get("attr"))
+        raw_transforms = value.get("transforms", value.get("transform") or [])
+        options = value.get("options")
+        if "options" in value:
+            field["options"] = _transform_options(options, label, errors)
+        field["regex"] = str(value["regex"]) if value.get("regex") else None
+        if field["regex"]:
+            try:
+                re.compile(field["regex"])
+            except re.error:
+                errors.append(f"`{label}.regex` is not a valid regular expression.")
+        try:
+            field["group"] = max(0, min(int(value.get("group", 0)), 20))
+        except (TypeError, ValueError):
+            errors.append(f"`{label}.group` must be a number.")
+        field["default"] = str(value.get("default") or "")
+    else:
+        return field, [f"`{label}` must be an element path or an object."]
+
+    if isinstance(raw_transforms, str):
+        raw_transforms = [raw_transforms]
+    if raw_transforms is None:
+        raw_transforms = []
+    if not isinstance(raw_transforms, list):
+        errors.append(f"`{label}.transforms` must be a list.")
+        raw_transforms = []
+    for name in raw_transforms:
+        if name not in TRANSFORMS:
+            errors.append(
+                f"`{label}`: unknown transform {name!r}. "
+                f"Use one of {', '.join(sorted(TRANSFORMS))}."
+            )
+        else:
+            field["transforms"].append(str(name))
+
+    parsed = []
+    for spec in specs:
+        if isinstance(spec, dict):
+            path = str(spec.get("path") or "").strip()
+            attr = spec.get("attribute", attribute)
+        else:
+            path = spec.strip()
+            attr = attribute
+            if "@" in path:
+                path, _, attr_part = path.rpartition("@")
+                path = path.strip()
+                attr = attr_part.strip() or attr
+        if not path:
+            errors.append(f"`{label}` has an empty element path.")
+            continue
+        parsed.append({"path": path, "attribute": str(attr) if attr else None})
+    field["from"] = parsed
+    return field, errors
+
+
+def _validate_feed_script(data: dict) -> Tuple[dict, List[str]]:
+    errors: List[str] = []
+    config = data.get("feed")
+    if not isinstance(config, dict):
+        return {}, ["`feed` must be an object."]
+    allowed = ("url", "item", "fields", "max_items")
+    for key in config:
+        if key not in allowed:
+            errors.append(
+                f"`feed`: unknown option {key!r}; use one of {', '.join(allowed)}."
+            )
+    url = _string(config.get("url"))
+    if not url:
+        errors.append("`feed.url` is required.")
+    item_path = _string(config.get("item") or "item")
+    if not item_path:
+        errors.append("`feed.item` cannot be empty.")
+    fields_raw = config.get("fields") or {}
+    if not isinstance(fields_raw, dict):
+        errors.append("`feed.fields` must be an object.")
+        fields_raw = {}
+    if not fields_raw:
+        errors.append("Add at least one `feed.fields` entry.")
+    fields: Dict[str, dict] = {}
+    for key, value in fields_raw.items():
+        field, field_errors = _normalise_feed_field(value, f"feed.fields.{key}")
+        errors.extend(field_errors)
+        if field["from"]:
+            fields[str(key)] = field
+    try:
+        max_items = int(config.get("max_items", 50))
+    except (TypeError, ValueError):
+        errors.append("`feed.max_items` must be a number.")
+        max_items = 50
+    normalized = {
+        "feed": {
+            "url": url,
+            "item": item_path,
+            "fields": fields,
+            "max_items": max(1, min(max_items, 500)),
+        }
+    }
+    return _attach_meta(data, normalized, errors)
 
 
 def parse_script(raw: Any) -> dict:
@@ -253,7 +710,7 @@ def _validate_json_script(data: dict) -> Tuple[dict, List[str]]:
 
 
 def _attach_meta(data: dict, normalized: dict, errors: List[str]):
-    """Carry extractor and egress choices through validation."""
+    """Carry extractor, egress, files stage and throttle choices through validation."""
     if data.get("extractor") is not None:
         name = _string(data.get("extractor")).lower()
         if not name:
@@ -265,13 +722,26 @@ def _attach_meta(data: dict, normalized: dict, errors: List[str]):
             )
         else:
             normalized["extractor"] = name
-    if data.get("egress") is None:
-        return normalized, errors
-    value = _string(data.get("egress")).lower()
-    if value not in ("proxy", "direct"):
-        errors.append('`egress` must be "proxy" or "direct" when set.')
-        return normalized, errors
-    normalized["egress"] = value
+    if data.get("egress") is not None:
+        value = _string(data.get("egress")).lower()
+        if value not in ("proxy", "direct"):
+            errors.append('`egress` must be "proxy" or "direct" when set.')
+        else:
+            normalized["egress"] = value
+    throttle, throttle_errors = _validate_throttle(data)
+    errors.extend(throttle_errors)
+    if throttle is not None:
+        normalized["throttle"] = throttle
+        extract = normalized.get("extract")
+        if isinstance(extract, dict) and "follow_concurrency" in extract:
+            extract["follow_concurrency"] = min(
+                int(extract.get("follow_concurrency", 4)),
+                int(throttle.get("max_concurrency", 1)),
+            )
+    files, files_errors = _validate_files(data)
+    errors.extend(files_errors)
+    if files is not None:
+        normalized["files"] = files
     return normalized, errors
 
 
@@ -285,6 +755,8 @@ def validate_script(raw: Any) -> Tuple[dict, List[str]]:
     except ValueError as exc:
         return {}, [str(exc)]
 
+    if "feed" in data or _string(data.get("extractor")).lower() == "feed":
+        return _validate_feed_script(data)
     if "sitemap" in data:
         return _validate_sitemap_script(data)
     if "json" in data:

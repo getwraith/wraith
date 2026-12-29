@@ -1,0 +1,31 @@
+# Live-tested on CRAN's directory listing -> single gzip plain-text index.
+# The extracted text is capped by max_output_chars (truncation warns).
+steps:
+  - goto: "https://cran.r-project.org/src/contrib/"
+
+extract:
+  item: "a[href='PACKAGES.gz']"
+  fields:
+    title: ":scope"
+    url:
+      from: ":scope"
+      attribute: href
+      transforms: [absolute_url]
+  follow: false
+  max_items: 1
+
+throttle:
+  min_interval_seconds: 1
+  max_concurrency: 1
+  max_requests_per_run: 20
+
+files:
+  url: "{url}"
+  include: ["**/*"]
+  mode: merge
+  content: {}
+  scan: true
+  max_archive_bytes: 5000000
+  max_uncompressed_bytes: 9000000
+  max_file_bytes: 9000000
+  max_output_chars: 1000000

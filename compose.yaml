@@ -146,6 +146,7 @@ services:
       WRAITH_ORCHESTRATOR_PORT: "8080"
       WRAITH_SCAN_SECONDS: ${WRAITH_SCAN_SECONDS:-15}
       WRAITH_RELAY_SECONDS: ${WRAITH_RELAY_SECONDS:-2}
+      WRAITH_RUN_TIMEOUT_SECONDS: ${WRAITH_RUN_TIMEOUT_SECONDS:-1800}
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
       interval: 15s

@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
@@ -40,7 +41,9 @@ from wraith_worker.extractors import (
     get_extractor,
     register_extractor,
 )
+from wraith_worker.files import apply_files_stage
 from wraith_worker.jsonld import extract_jsonld
+from wraith_worker.pacing import paced_egress
 from wraith_worker.safe_fetch import safe_get, validate_worker_url
 from wraith_worker.recipe import (
     ALLOWED_ACTIONS,
@@ -49,6 +52,7 @@ from wraith_worker.recipe import (
     _expand_step,
     _normalise_field,
     _string,
+    _validate_feed_script,
     _validate_json_script,
     _validate_sitemap_script,
     default_script,
@@ -64,6 +68,7 @@ SITEMAP_NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 
 def run_json(site: dict, script: dict, egress: EgressClient) -> RunResult:
     """Extract items from a JSON document (API response)."""
+    egress = paced_egress(egress, script)
     config = script.get("json") or {}
     base = site["base_url"].rstrip("/") + "/"
     url = validate_worker_url(_resolve(base, config.get("url") or base), egress)
@@ -119,8 +124,157 @@ def run_json(site: dict, script: dict, egress: EgressClient) -> RunResult:
     return RunResult(items=documents, route=getattr(egress, "last_route", None))
 
 
+def _feed_local(tag: Any) -> str:
+    value = str(tag or "")
+    if "}" in value:
+        value = value.rsplit("}", 1)[-1]
+    if ":" in value:
+        value = value.split(":", 1)[-1]
+    return value
+
+
+def _feed_children(element, name: str):
+    return [child for child in list(element) if _feed_local(child.tag) == name]
+
+
+def _feed_find_path(element, path: str):
+    parts = [part for part in re.split(r"[./]", str(path)) if part]
+    if not parts:
+        return None
+    current = element
+    for part in parts:
+        if part == "*":
+            children = list(current)
+        else:
+            children = _feed_children(current, part)
+        if not children:
+            return None
+        current = children[0]
+    return current
+
+
+def _feed_select_items(root, selector: str):
+    parts = [part for part in re.split(r"[./]", str(selector)) if part]
+    current = [root]
+    for part in parts:
+        next_level = []
+        for element in current:
+            if part == "*":
+                next_level.extend(list(element))
+            else:
+                next_level.extend(_feed_children(element, part))
+        current = next_level
+        if not current:
+            break
+    if not current and parts:
+        target = parts[-1]
+        current = [
+            element
+            for element in root.iter()
+            if _feed_local(element.tag) == target
+        ]
+    return current
+
+
+def run_feed(site: dict, script: dict, egress: EgressClient) -> RunResult:
+    """Extract items from an Atom, RSS or generic XML feed."""
+    from defusedxml import ElementTree as SafeET
+
+    from wraith_worker.extract import clean_text
+
+    egress = paced_egress(egress, script)
+    config = script.get("feed") or {}
+    base = site["base_url"].rstrip("/") + "/"
+    url = validate_worker_url(_resolve(base, config.get("url") or base), egress)
+    response = safe_get(egress, url)
+    _raise(response)
+    raw = getattr(response, "content", None)
+    if raw is None:
+        raw = (getattr(response, "text", "") or "").encode("utf-8", "replace")
+    try:
+        root = SafeET.fromstring(raw)
+    except Exception:
+        raise ScrapeError("Response is not valid or safe XML.") from None
+    item_path = config.get("item") or "item"
+    entries = _feed_select_items(root, item_path)
+    try:
+        limit = int(config.get("max_items", 50))
+    except (TypeError, ValueError):
+        limit = 50
+    limit = max(1, min(limit, 500))
+    fields = config.get("fields") or {}
+    final_url = getattr(response, "url", None) or url
+    documents: List[ScrapedDocument] = []
+    for index, entry in enumerate(entries[:limit]):
+        values: Dict[str, Any] = {}
+        for key, field in fields.items():
+            value = ""
+            for spec in field.get("from") or []:
+                element = _feed_find_path(entry, spec.get("path", ""))
+                if element is None:
+                    continue
+                attr = spec.get("attribute")
+                if attr:
+                    candidate = element.get(attr)
+                    if candidate is None and spec.get("path"):
+                        # Some feeds expose attributes on the item itself.
+                        candidate = entry.get(attr)
+                    value = str(candidate or "")
+                else:
+                    value = clean_text("".join(element.itertext()))
+                    if not value:
+                        value = str(element.get("href") or element.get("src") or "")
+                if value:
+                    break
+            field_def = {
+                "regex": field.get("regex"),
+                "group": field.get("group", 0),
+                "default": field.get("default", ""),
+                "transforms": field.get("transforms") or [],
+            }
+            value = _finalise_field(
+                value, field_def, final_url, context=field.get("options") or {}
+            )
+            if key == "url" and value:
+                value = urljoin(final_url, value)
+            values[key] = value
+        raw_url = values.get("url", "")
+        title = values.get("title", "")
+        content = values.get("content", "")
+        published = values.get("published") or values.get("date") or ""
+        extra = {
+            key: value
+            for key, value in values.items()
+            if key not in ("title", "url", "content", "published", "date")
+            and value not in ("", None)
+        }
+        if not content and not title and not extra:
+            continue
+        item_url = raw_url or f"{url}#item-{index + 1}"
+        metadata: Dict[str, Any] = {"engine": "feed"}
+        if extra:
+            metadata["fields"] = extra
+        documents.append(
+            ScrapedDocument(
+                source=site["name"],
+                url=item_url,
+                title=title or item_url,
+                text=content or title,
+                published=(published[:100] or None) if published else None,
+                metadata=metadata,
+            )
+        )
+    warnings = [] if entries else [f"No feed entries matched {item_path!r}."]
+    return RunResult(
+        items=documents,
+        route=getattr(egress, "last_route", None),
+        warnings=warnings,
+    )
+
+
 def run_sitemap(site: dict, script: dict, egress: EgressClient) -> RunResult:
     """Read a sitemap (or sitemap index) and fetch matching article pages."""
+    egress = paced_egress(egress, script)
     from defusedxml import ElementTree as SafeET
 
     from wraith_worker.date_extract import _parse_date_string
@@ -229,6 +383,7 @@ def run_sitemap(site: dict, script: dict, egress: EgressClient) -> RunResult:
 
 
 def run_http(site: dict, script: dict, egress: EgressClient) -> RunResult:
+    egress = paced_egress(egress, script)
     base_url = site["base_url"].rstrip("/") + "/"
     current_url = base_url
     html: Optional[str] = None
@@ -404,12 +559,18 @@ def run_site(site: dict, egress: Optional[EgressClient] = None) -> RunResult:
         raise ScriptError(
             f"Unknown extractor {name!r}; use one of {', '.join(sorted(_EXTRACTOR_HINT))}."
         )
-    return extractor.run(site, script, egress)
+    effective_egress = paced_egress(egress, script)
+    result = extractor.run(site, script, effective_egress)
+    files_config = script.get("files")
+    if files_config:
+        apply_files_stage(result, site, files_config, effective_egress)
+    return result
 
 
 # Built-in extractors are registered last so their functions exist.
-_EXTRACTOR_HINT = {"http", "browser", "sitemap", "json"}
+_EXTRACTOR_HINT = {"http", "browser", "sitemap", "json", "feed"}
 register_extractor("http", run_http, "HTTP + CSS")
 register_extractor("browser", run_browser, "Browser")
 register_extractor("sitemap", run_sitemap, "Sitemap")
 register_extractor("json", run_json, "JSON API")
+register_extractor("feed", run_feed, "Atom/RSS/XML feed")

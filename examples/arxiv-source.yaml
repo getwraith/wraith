@@ -1,0 +1,53 @@
+# Generic Wraith recipe: Atom feed discovery + per-item source archive file
+# selection + TeX comment extraction + polite source pacing. No site-specific
+# extractor code is needed; only this configuration.
+extractor: feed
+
+throttle:
+  min_interval_seconds: 3
+  max_concurrency: 1
+  max_requests_per_run: 100
+
+feed:
+  url: "https://export.arxiv.org/api/query?search_query=cat:cond-mat.*&start=0&max_results=50&sortBy=submittedDate&sortOrder=descending"
+  item: "entry"
+  fields:
+    title:
+      from: "title"
+      transforms: [collapse_whitespace]
+    url:
+      from: "id"
+    published:
+      from: "published"
+      transforms: [date]
+    content:
+      from: "summary"
+      transforms: [collapse_whitespace]
+    arxiv_id:
+      from: "id"
+      regex: "/([^/]+)$"
+      group: 1
+    author:
+      from: "author.name"
+  max_items: 50
+
+files:
+  url: "https://arxiv.org/src/{arxiv_id}"
+  scan: true
+  include: ["**/*.tex"]
+  exclude: ["**/.*"]
+  mode: merge
+  content:
+    transform: tex_comments
+    options:
+      ignore_separators: true
+      max_comments: 200
+  # Real arXiv bundles often carry figures alongside the .tex files. Raise the
+  # compressed/total envelope accordingly while keeping selected .tex limits
+  # tight; check the instance EGRESS_MAX_BYTES ceiling as well (default 25 MB).
+  max_archive_bytes: 30000000
+  max_uncompressed_bytes: 50000000
+  max_file_bytes: 5000000
+  max_members: 500
+  max_files: 25
+  max_output_chars: 100000

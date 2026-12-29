@@ -39,7 +39,12 @@ def _extract_css(node, selector: str, attribute: Optional[str], base_url: str) -
     return _node_text(element)
 
 
-def _finalise_field(value: str, field: Dict[str, Any], base_url: str) -> str:
+def _finalise_field(
+    value: str,
+    field: Dict[str, Any],
+    base_url: str,
+    context: Optional[Dict[str, Any]] = None,
+) -> str:
     text = "" if value is None else str(value)
     if not text and field.get("default"):
         text = field["default"]
@@ -56,7 +61,7 @@ def _finalise_field(value: str, field: Dict[str, Any], base_url: str) -> str:
                 text = ""
         else:
             text = ""
-    return apply_transforms(text, field.get("transforms") or [], base_url)
+    return apply_transforms(text, field.get("transforms") or [], base_url, context=context)
 
 
 def _extract_field(

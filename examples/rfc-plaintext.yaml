@@ -1,0 +1,26 @@
+# Live-tested against the RFC Editor plain-text archive: JSON discovery supplies
+# the item metadata, files fetches a plain UTF-8 text response (no archive).
+json:
+  url: "https://jsonplaceholder.typicode.com/posts/1"
+  items: ""
+  fields:
+    title: "title"
+    content: "body"
+    url: "id"
+  max_items: 1
+
+throttle:
+  min_interval_seconds: 1
+  max_concurrency: 1
+  max_requests_per_run: 20
+
+files:
+  url: "https://www.rfc-editor.org/rfc/rfc1.txt"
+  include: ["**/*"]
+  mode: merge
+  content: {}
+  scan: true
+  max_archive_bytes: 1000000
+  max_uncompressed_bytes: 1000000
+  max_file_bytes: 500000
+  max_output_chars: 100000
