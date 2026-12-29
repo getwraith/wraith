@@ -11,8 +11,10 @@ services:
       WRAITH_HTTP_PORT: "8080"
       WRAITH_PUBLIC_URL: ${WRAITH_PUBLIC_URL:-http://localhost:8080}
       WRAITH_SETUP_TOKEN: ${WRAITH_SETUP_TOKEN:-}
+      WRAITH_LOCAL_DELIVERY_DIR: /data/deliveries
     volumes:
       - wraith-data:/data
+      - ${WRAITH_LOCAL_DELIVERY_HOST_DIR:-./wraith-deliveries}:/data/deliveries
 
 volumes:
   wraith-data:

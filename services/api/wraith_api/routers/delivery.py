@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from wraith_core.channels import (
     generate_signing_secret,
+    mask_channel_url,
     normalize_custom_headers,
     validate_channel_mode,
     validate_channel_type,
@@ -18,7 +19,7 @@ from wraith_core.channels import (
     validate_webhook_template,
 )
 from wraith_core.models import Channel, JobChannel, utcnow
-from wraith_core.secrets import decrypt_secret, encrypt_secret, mask_webhook
+from wraith_core.secrets import decrypt_secret, encrypt_secret
 from wraith_core.workspaces import scoped_get
 from wraith_api.deps import get_session, record_audit, require_permission
 from wraith_api.presenters import iso
@@ -29,7 +30,7 @@ from wraith_worker.delivery import deliver_test
 def _url_preview(channel: Channel, secret: str) -> str:
     try:
         url = decrypt_secret(channel.url_enc, secret)
-        return mask_webhook(url)
+        return mask_channel_url(url, channel.type)
     except Exception:
         return "••••"
 
@@ -238,6 +239,12 @@ def register_delivery_routes(app: FastAPI) -> None:
                 new_name = _clean_name(payload.name)
             if "url" in fields and payload.url is not None:
                 new_url = validate_channel_url(payload.url, new_type)
+            elif new_type != channel.type and channel.url_enc:
+                try:
+                    existing_url = decrypt_secret(channel.url_enc, app_secret())
+                except Exception as exc:
+                    raise ValueError("This channel's saved destination could not be read. Re-save its URL.") from exc
+                validate_channel_url(existing_url, new_type)
             if headers_changed:
                 new_headers = normalize_custom_headers(payload.headers)
             if template_changed:
