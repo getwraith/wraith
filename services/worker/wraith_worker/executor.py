@@ -144,7 +144,7 @@ def _documents_to_items(documents: List[ScrapedDocument], source_name: str) -> L
 
 
 def _save_items(
-    session: Session, source_id: int, run_id: int, items: List[Item]
+    session: Session, source_id: int, run_id: int, items: List[Item], workspace_id: int = 1
 ) -> Tuple[int, List[Item]]:
     new_items: List[Item] = []
     seen_urls = set()
@@ -159,6 +159,7 @@ def _save_items(
             continue
         session.add(
             ItemModel(
+                workspace_id=workspace_id,
                 source_id=source_id,
                 run_id=run_id,
                 url=item.url,
@@ -179,6 +180,7 @@ def _store_sample(session: Session, source: Source, run_id: int, items: List[Ite
     # text as live job runs. The UI/API slices content only at display time.
     session.add(
         SampleSnapshot(
+            workspace_id=getattr(source, "workspace_id", 1) or 1,
             source_id=source.id,
             url=source.base_url,
             items=[item.to_public(content_limit=None) for item in items[:50]],
@@ -240,6 +242,7 @@ def execute_source(
         if existing is not None:
             return existing
     new_run = Run(
+        workspace_id=getattr(source, "workspace_id", 1) or 1,
         kind="source",
         source_id=source.id,
         status="running",
@@ -258,7 +261,8 @@ def execute_source(
         items = _documents_to_items(result.items, source.name)
         # A sample refresh is a preview cache, not a production run: do not mark
         # these URLs as already collected or the first job run would see nothing.
-        new_count = 0 if sample else _save_items(session, source.id, run.id, items)[0]
+        source_workspace_id = getattr(source, "workspace_id", 1) or 1
+        new_count = 0 if sample else _save_items(session, source.id, run.id, items, source_workspace_id)[0]
         route = getattr(result, "route", None)
         warnings = list(getattr(result, "warnings", []) or [])
         _store_sample(session, source, run.id, items, route, warnings)
@@ -271,6 +275,7 @@ def execute_source(
         run.finished_at = utcnow()
         session.add(
             RunSource(
+                workspace_id=getattr(source, "workspace_id", 1) or 1,
                 run_id=run.id,
                 source_id=source.id,
                 status="success",
@@ -291,6 +296,7 @@ def execute_source(
         run.finished_at = utcnow()
         session.add(
             RunSource(
+                workspace_id=getattr(source, "workspace_id", 1) or 1,
                 run_id=run.id,
                 source_id=source.id,
                 status="error",
@@ -345,7 +351,8 @@ def execute_job(
     ]
     sources = [session.get(Source, sid) for sid in source_ids]
     sources = [source for source in sources if source is not None]
-    run = Run(kind="job", job_id=job.id, status="running", idempotency_key=idempotency_key, started_at=utcnow())
+    job_workspace_id = getattr(job, "workspace_id", 1) or 1
+    run = Run(workspace_id=job_workspace_id, kind="job", job_id=job.id, status="running", idempotency_key=idempotency_key, started_at=utcnow())
     existing_run = _insert_run(session, run)
     if existing_run is not run or existing_run.status != "running":
         return existing_run
@@ -390,9 +397,10 @@ def execute_job(
                             )
                     result = run_site(_site_dict(source, recipe), egress=client)
                     items = _unique_items(_documents_to_items(result.items, source_name))
-                    new_count, new_items = _save_items(session, source_id, run.id, items)
+                    new_count, new_items = _save_items(session, source_id, run.id, items, job_workspace_id)
                     session.add(
                         RunSource(
+                            workspace_id=job_workspace_id,
                             run_id=run.id,
                             source_id=source_id,
                             status="success",
@@ -413,6 +421,7 @@ def execute_job(
                 warnings.append(f"{source_name}: {message}")
                 session.add(
                     RunSource(
+                        workspace_id=job_workspace_id,
                         run_id=run.id,
                         source_id=source_id,
                         status="error",
@@ -448,6 +457,7 @@ def execute_job(
             delivery_key = f"job:{job.id}:run:{run.id}:channel:{channel_id}:{secrets.token_hex(6)}"
             session.add(
                 OutboxEvent(
+                    workspace_id=job_workspace_id,
                     topic="delivery",
                     payload={
                         "channel_id": channel_id,

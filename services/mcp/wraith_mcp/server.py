@@ -50,6 +50,9 @@ async def _actor_middleware(ctx, call_next):
                 user_id = headers.get("x-wraith-actor-user-id")
                 if user_id and str(user_id).isdigit():
                     actor["user_id"] = str(user_id)
+                workspace = headers.get("x-wraith-workspace") or headers.get("x-wraith-workspace-id")
+                if workspace:
+                    actor["workspace"] = workspace.strip()
     except Exception:
         actor = None
     token = CURRENT_ACTOR.set(actor)
@@ -78,7 +81,7 @@ mcp = MCPServer(
 )
 
 
-def _api() -> WraithAPI:
+def _api(workspace: Optional[str] = None) -> WraithAPI:
     actor = CURRENT_ACTOR.get()
     headers: Dict[str, str] = {}
     if actor:
@@ -90,6 +93,9 @@ def _api() -> WraithAPI:
             headers["X-Wraith-Actor-Permissions"] = actor["permissions"]
         if "user_id" in actor:
             headers["X-Wraith-Actor-User-Id"] = actor["user_id"]
+        selected = str(workspace).strip() if workspace is not None and str(workspace).strip() else actor.get("workspace")
+        if selected:
+            headers["X-Wraith-Workspace"] = selected
     return WraithAPI(
         os.getenv("WRAITH_API_INTERNAL_URL", "http://api:8000"),
         os.getenv("WRAITH_INTERNAL_TOKEN", ""),
@@ -213,67 +219,76 @@ def _delivery_counts(api) -> Dict[str, int]:
 
 
 @_safe_tool
-def wraith_overview() -> Dict[str, Any]:
-    """Return counts of sources, jobs and pending/sent delivery. Call this first."""
-    api = _api()
+def wraith_overview(workspace: Optional[str] = None) -> Dict[str, Any]:
+    """Return the active workspace, counts of sources/jobs and pending/sent delivery. Pass workspace (id or slug) to target another accessible workspace. Call this first."""
+    api = (_api(workspace) if workspace is not None else _api())
+    workspaces_payload = api.get("/api/v1/workspaces") or {}
+    active_id = workspaces_payload.get("active_workspace_id")
+    workspaces = workspaces_payload.get("workspaces") or []
+    active = next((item for item in workspaces if item.get("id") == active_id), None)
     return _payload({
+        "workspace": active,
+        "workspaces": [
+            {"id": item.get("id"), "name": item.get("name"), "slug": item.get("slug"), "role": item.get("role")}
+            for item in workspaces
+        ],
         "sources": len(api.get("/api/v1/sources").get("sources", [])),
         "jobs": len(api.get("/api/v1/jobs").get("jobs", [])),
         "delivery": _delivery_counts(api),
-        "hint": "Inspect sources/jobs, fetch a page, analyze it, build and preview a workflow, then create and run a job.",
+        "hint": "Inspect sources/jobs, fetch a page, analyze it, build and preview a workflow, then create and run a job. Pass workspace (id or slug) to any tool to target another workspace.",
     })
 
 
 @_safe_tool
-def list_sources() -> Dict[str, Any]:
+def list_sources(workspace: Optional[str] = None) -> Dict[str, Any]:
     """List configured scraping sources with recipes, engines, schedules and status."""
-    return _payload(_api().get("/api/v1/sources"))
+    return _payload((_api(workspace) if workspace is not None else _api()).get("/api/v1/sources"))
 
 
 @_safe_tool
-def get_source(source_id: int) -> Dict[str, Any]:
+def get_source(source_id: int, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Return one source with revisions and its latest cached sample."""
-    return _payload(_api().get(f"/api/v1/sources/{source_id}"))
+    return _payload((_api(workspace) if workspace is not None else _api()).get(f"/api/v1/sources/{source_id}"))
 
 
 @_safe_tool
-def fetch_page(url: str, include_html: bool = False, max_chars: int = 8000, egress_mode: str = "tor") -> Dict[str, Any]:
+def fetch_page(url: str, include_html: bool = False, max_chars: int = 8000, egress_mode: str = "tor", workspace: Optional[str] = None) -> Dict[str, Any]:
     """Fetch a page anonymously. Returns the API payload including text, DOM outline, links and optional HTML."""
-    return _payload(_api().post("/api/v1/pages/fetch", {"url": url, "include_html": include_html, "max_chars": max_chars, "egress_mode": egress_mode}))
+    return _payload((_api(workspace) if workspace is not None else _api()).post("/api/v1/pages/fetch", {"url": url, "include_html": include_html, "max_chars": max_chars, "egress_mode": egress_mode}))
 
 
 @_safe_tool
-def browser_render(url: str, wait_ms: int = 1500, include_html: bool = False, max_chars: int = 8000, egress_mode: str = "tor") -> Dict[str, Any]:
+def browser_render(url: str, wait_ms: int = 1500, include_html: bool = False, max_chars: int = 8000, egress_mode: str = "tor", workspace: Optional[str] = None) -> Dict[str, Any]:
     """Render a JavaScript-heavy page anonymously in a stealth browser. Set include_html=true only when raw HTML is needed."""
-    return _payload(_api().post("/api/v1/pages/render", {"url": url, "wait_ms": wait_ms, "include_html": include_html, "max_chars": max_chars, "egress_mode": egress_mode}))
+    return _payload((_api(workspace) if workspace is not None else _api()).post("/api/v1/pages/render", {"url": url, "wait_ms": wait_ms, "include_html": include_html, "max_chars": max_chars, "egress_mode": egress_mode}))
 
 
 @_safe_tool
-def analyze_page(url: str, egress_mode: str = "tor") -> Dict[str, Any]:
+def analyze_page(url: str, egress_mode: str = "tor", workspace: Optional[str] = None) -> Dict[str, Any]:
     """Analyze a URL anonymously and return candidate selectors, field names, notes, draft recipe and analysis details."""
-    return _payload(_api().post("/api/v1/pages/analyze", {"url": url, "egress_mode": egress_mode}))
+    return _payload((_api(workspace) if workspace is not None else _api()).post("/api/v1/pages/analyze", {"url": url, "egress_mode": egress_mode}))
 
 
 @_safe_tool
-def probe_recipe(url: str, recipe: str, engine: str = "http", egress_mode: str = "tor") -> Dict[str, Any]:
+def probe_recipe(url: str, recipe: str, engine: str = "http", egress_mode: str = "tor", workspace: Optional[str] = None) -> Dict[str, Any]:
     """Run a recipe against a URL without creating a source; returns count, warnings, route and sample items."""
-    return _payload(_api().post("/api/v1/recipes/probe", {"url": url, "recipe": recipe, "engine": engine, "egress_mode": egress_mode}))
+    return _payload((_api(workspace) if workspace is not None else _api()).post("/api/v1/recipes/probe", {"url": url, "recipe": recipe, "engine": engine, "egress_mode": egress_mode}))
 
 
 @_safe_tool
-def inspect_dom(url: str, selector: str, render: bool = False, wait_ms: int = 1500, egress_mode: str = "tor") -> Dict[str, Any]:
+def inspect_dom(url: str, selector: str, render: bool = False, wait_ms: int = 1500, egress_mode: str = "tor", workspace: Optional[str] = None) -> Dict[str, Any]:
     """Inspect matching DOM elements for a selector (tag, classes, id, text, HTML) without mutating anything."""
-    return _payload(_api().post("/api/v1/pages/inspect", {"url": url, "selector": selector, "render": render, "wait_ms": wait_ms, "egress_mode": egress_mode}))
+    return _payload((_api(workspace) if workspace is not None else _api()).post("/api/v1/pages/inspect", {"url": url, "selector": selector, "render": render, "wait_ms": wait_ms, "egress_mode": egress_mode}))
 
 
 @_safe_tool
-def validate_recipe(recipe: str) -> Dict[str, Any]:
+def validate_recipe(recipe: str, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Validate a source recipe in YAML or JSON."""
-    return _payload(_api().post("/api/v1/recipes/validate", {"recipe": recipe}))
+    return _payload((_api(workspace) if workspace is not None else _api()).post("/api/v1/recipes/validate", {"recipe": recipe}))
 
 
 @_safe_tool
-def create_source(name: str, base_url: str, recipe: str, engine: str = "http", egress_mode: Optional[str] = None, proxy_selector: str = "", interval_minutes: int = 0, enabled: bool = True) -> Dict[str, Any]:
+def create_source(name: str, base_url: str, recipe: str, engine: str = "http", egress_mode: Optional[str] = None, proxy_selector: str = "", interval_minutes: int = 0, enabled: bool = True, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Create a source after validating its recipe. Before calling, ask the operator which access mode to use for this source (tor, proxies or direct) unless their request already specified it; pass egress_mode explicitly. For proxies, proxy_selector optionally filters by provider, tag, country, ASN or proxy name."""
     if not egress_mode or not str(egress_mode).strip():
         _tool_error(
@@ -283,7 +298,7 @@ def create_source(name: str, base_url: str, recipe: str, engine: str = "http", e
     mode = str(egress_mode).strip().lower()
     if mode not in ("tor", "proxies", "direct"):
         _tool_error("egress_mode must be tor, proxies or direct.", "validation_error")
-    return _payload(_api().post("/api/v1/sources", {
+    return _payload((_api(workspace) if workspace is not None else _api()).post("/api/v1/sources", {
         "name": name, "base_url": base_url, "recipe": recipe,
         "engine": engine, "egress_mode": mode, "proxy_selector": proxy_selector,
         "interval_minutes": interval_minutes, "enabled": enabled,
@@ -291,49 +306,49 @@ def create_source(name: str, base_url: str, recipe: str, engine: str = "http", e
 
 
 @_safe_tool
-def update_source(source_id: int, name: Optional[str] = None, base_url: Optional[str] = None, recipe: Optional[str] = None, engine: Optional[str] = None, egress_mode: Optional[str] = None, proxy_selector: Optional[str] = None, interval_minutes: Optional[int] = None, enabled: Optional[bool] = None) -> Dict[str, Any]:
+def update_source(source_id: int, name: Optional[str] = None, base_url: Optional[str] = None, recipe: Optional[str] = None, engine: Optional[str] = None, egress_mode: Optional[str] = None, proxy_selector: Optional[str] = None, interval_minutes: Optional[int] = None, enabled: Optional[bool] = None, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Update a source; omitted fields keep their values. A changed recipe creates a revision."""
     payload = {key: value for key, value in {
         "name": name, "base_url": base_url, "recipe": recipe, "engine": engine, "egress_mode": egress_mode,
         "proxy_selector": proxy_selector, "interval_minutes": interval_minutes, "enabled": enabled,
     }.items() if value is not None}
-    return _payload(_api().patch(f"/api/v1/sources/{source_id}", payload))
+    return _payload((_api(workspace) if workspace is not None else _api()).patch(f"/api/v1/sources/{source_id}", payload))
 
 
 @_safe_tool
-def refresh_sample(source_id: int) -> Dict[str, Any]:
+def refresh_sample(source_id: int, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Run a source once and store a cached sample for fast workflow previews."""
-    return _payload(_api().post(f"/api/v1/sources/{source_id}/sample/refresh"))
+    return _payload((_api(workspace) if workspace is not None else _api()).post(f"/api/v1/sources/{source_id}/sample/refresh"))
 
 
 @_safe_tool
-def validate_workflow(workflow: str) -> Dict[str, Any]:
+def validate_workflow(workflow: str, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Validate a WFL YAML+Jinja workflow."""
-    return _payload(_api().post("/api/v1/workflows/validate", {"workflow": workflow}))
+    return _payload((_api(workspace) if workspace is not None else _api()).post("/api/v1/workflows/validate", {"workflow": workflow}))
 
 
 @_safe_tool
-def preview_workflow(workflow: str, source_ids: List[int], inputs: Optional[Dict[str, Any]] = None, sample_limit: int = 100) -> Dict[str, Any]:
+def preview_workflow(workflow: str, source_ids: List[int], inputs: Optional[Dict[str, Any]] = None, sample_limit: int = 100, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Preview a workflow per step against cached source samples; full content is evaluated and truncated sample limits are reported as warnings."""
-    return _payload(_api().post("/api/v1/workflows/preview", {
+    return _payload((_api(workspace) if workspace is not None else _api()).post("/api/v1/workflows/preview", {
         "workflow": workflow, "source_ids": source_ids,
         "inputs": inputs or {}, "sample_limit": sample_limit,
     }))
 
 
 @_safe_tool
-def list_jobs() -> Dict[str, Any]:
+def list_jobs(workspace: Optional[str] = None) -> Dict[str, Any]:
     """List jobs with sources, channels, revisions and the latest run."""
-    payload = _api().get("/api/v1/jobs")
+    payload = (_api(workspace) if workspace is not None else _api()).get("/api/v1/jobs")
     if isinstance(payload, dict) and isinstance(payload.get("jobs"), list):
         payload = {**payload, "jobs": [_sanitize_job(job) for job in payload["jobs"]]}
     return payload
 
 
 @_safe_tool
-def get_job(job_id: int) -> Dict[str, Any]:
+def get_job(job_id: int, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Return one job, its revisions and runs."""
-    payload = _api().get(f"/api/v1/jobs/{job_id}")
+    payload = (_api(workspace) if workspace is not None else _api()).get(f"/api/v1/jobs/{job_id}")
     if isinstance(payload, dict):
         if isinstance(payload.get("job"), dict):
             payload = {**payload, "job": _sanitize_job(payload["job"])}
@@ -343,11 +358,11 @@ def get_job(job_id: int) -> Dict[str, Any]:
 
 
 @_safe_tool
-def create_job(name: str, source_ids: List[int], workflow: str, description: str = "", channel_ids: Optional[List[int]] = None, dispatch_mode: str = "inherit", proxy_session: str = "rotate", interval_minutes: int = 0, enabled: bool = True) -> Dict[str, Any]:
+def create_job(name: str, source_ids: List[int], workflow: str, description: str = "", channel_ids: Optional[List[int]] = None, dispatch_mode: str = "inherit", proxy_session: str = "rotate", interval_minutes: int = 0, enabled: bool = True, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Create a job from sources and a validated workflow. proxy_session is rotate (per request) or sticky (one proxy per job run)."""
     if proxy_session not in ("rotate", "sticky"):
         _tool_error("proxy_session must be rotate or sticky.", "validation_error")
-    return _payload(_api().post("/api/v1/jobs", {
+    return _payload((_api(workspace) if workspace is not None else _api()).post("/api/v1/jobs", {
         "name": name, "source_ids": source_ids, "workflow": workflow,
         "description": description, "channel_ids": channel_ids or [],
         "dispatch_mode": dispatch_mode, "proxy_session": proxy_session,
@@ -356,7 +371,7 @@ def create_job(name: str, source_ids: List[int], workflow: str, description: str
 
 
 @_safe_tool
-def update_job(job_id: int, name: Optional[str] = None, description: Optional[str] = None, source_ids: Optional[List[int]] = None, workflow: Optional[str] = None, channel_ids: Optional[List[int]] = None, dispatch_mode: Optional[str] = None, proxy_session: Optional[str] = None, interval_minutes: Optional[int] = None, enabled: Optional[bool] = None) -> Dict[str, Any]:
+def update_job(job_id: int, name: Optional[str] = None, description: Optional[str] = None, source_ids: Optional[List[int]] = None, workflow: Optional[str] = None, channel_ids: Optional[List[int]] = None, dispatch_mode: Optional[str] = None, proxy_session: Optional[str] = None, interval_minutes: Optional[int] = None, enabled: Optional[bool] = None, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Update a job; omitted fields keep their values. A changed workflow creates a revision."""
     if proxy_session is not None and proxy_session not in ("rotate", "sticky"):
         _tool_error("proxy_session must be rotate or sticky.", "validation_error")
@@ -365,13 +380,13 @@ def update_job(job_id: int, name: Optional[str] = None, description: Optional[st
         "channel_ids": channel_ids, "dispatch_mode": dispatch_mode, "proxy_session": proxy_session,
         "interval_minutes": interval_minutes, "enabled": enabled,
     }.items() if value is not None}
-    return _payload(_api().patch(f"/api/v1/jobs/{job_id}", payload))
+    return _payload((_api(workspace) if workspace is not None else _api()).patch(f"/api/v1/jobs/{job_id}", payload))
 
 
 @_safe_tool
-def preview_job(job_id: int, workflow: str = "", inputs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def preview_job(job_id: int, workflow: str = "", inputs: Optional[Dict[str, Any]] = None, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Preview a job's workflow against its cached samples."""
-    return _payload(_api().post(f"/api/v1/jobs/{job_id}/preview", {"workflow": workflow, "inputs": inputs or {}}))
+    return _payload((_api(workspace) if workspace is not None else _api()).post(f"/api/v1/jobs/{job_id}/preview", {"workflow": workflow, "inputs": inputs or {}}))
 
 
 _TERMINAL_RUN_STATUSES = ("success", "partial", "error", "cancelled")
@@ -405,11 +420,11 @@ def _wait_for_run(api, run_id: int, timeout: int = 120, *, deadline: Optional[fl
 
 
 @_safe_tool
-def run_job(job_id: int, wait: bool = False, timeout: int = 120, reprocess_existing: bool = True, proxy_session: Optional[str] = None) -> Dict[str, Any]:
+def run_job(job_id: int, wait: bool = False, timeout: int = 120, reprocess_existing: bool = True, proxy_session: Optional[str] = None, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Start a manual job run. reprocess_existing=true evaluates all current job items including already-stored ones; false evaluates only newly stored items. proxy_session optionally overrides rotate/sticky for this run. With wait=true, correlates the run to this request and polls until success, partial, error, cancelled or timeout."""
     if proxy_session is not None and proxy_session not in ("rotate", "sticky"):
         _tool_error("proxy_session must be rotate or sticky.", "validation_error")
-    api = _api()
+    api = (_api(workspace) if workspace is not None else _api())
     request_id = f"mcp:{uuid.uuid4().hex}"
     run_payload: Dict[str, Any] = {
         "reprocess_existing": bool(reprocess_existing),
@@ -453,25 +468,25 @@ def run_job(job_id: int, wait: bool = False, timeout: int = 120, reprocess_exist
 
 
 @_safe_tool
-def wait_for_run(run_id: int, timeout: int = 120) -> Dict[str, Any]:
+def wait_for_run(run_id: int, timeout: int = 120, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Poll a run until it is success, partial, error, cancelled or the timeout expires."""
-    return _wait_for_run(_api(), run_id, timeout)
+    return _wait_for_run((_api(workspace) if workspace is not None else _api()), run_id, timeout)
 
 
 @_safe_tool
-def list_job_results(job_id: int, limit: int = 50) -> Dict[str, Any]:
+def list_job_results(job_id: int, limit: int = 50, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Return the latest run's selected results for a job."""
-    job = _api().get(f"/api/v1/jobs/{job_id}").get("job") or {}
+    job = (_api(workspace) if workspace is not None else _api()).get(f"/api/v1/jobs/{job_id}").get("job") or {}
     items = job.get("latest_results") or []
     return _payload({"job_id": job_id, "run_id": job.get("latest_run_id"), "count": len(items), "items": items[: max(1, min(int(limit), 500))]})
 
 
 @_safe_tool
-def export_job_results(job_id: int, format: str = "csv") -> Dict[str, Any]:
+def export_job_results(job_id: int, format: str = "csv", workspace: Optional[str] = None) -> Dict[str, Any]:
     """Export the latest run's selected results as csv or json text."""
     if format not in ("csv", "json"):
         _tool_error("format must be csv or json.", "validation_error")
-    api = _api()
+    api = (_api(workspace) if workspace is not None else _api())
     job = api.get(f"/api/v1/jobs/{job_id}").get("job") or {}
     run_id = job.get("latest_run_id")
     if not run_id:
@@ -480,49 +495,60 @@ def export_job_results(job_id: int, format: str = "csv") -> Dict[str, Any]:
 
 
 @_safe_tool
-def list_runs(job_id: Optional[int] = None, source_id: Optional[int] = None, limit: int = 20) -> Dict[str, Any]:
+def list_runs(job_id: Optional[int] = None, source_id: Optional[int] = None, limit: int = 20, workspace: Optional[str] = None) -> Dict[str, Any]:
     """List recent runs with status, counts, route, warnings and errors."""
     params = [f"limit={max(1, min(limit, 200))}"]
     if job_id is not None:
         params.append(f"job_id={job_id}")
     if source_id is not None:
         params.append(f"source_id={source_id}")
-    payload = _api().get("/api/v1/runs?" + "&".join(params))
+    payload = (_api(workspace) if workspace is not None else _api()).get("/api/v1/runs?" + "&".join(params))
     if isinstance(payload, dict) and isinstance(payload.get("runs"), list):
         payload = {**payload, "runs": [_sanitize_run(run) for run in payload["runs"]]}
     return payload
 
 
 @_safe_tool
-def get_run(run_id: int) -> Dict[str, Any]:
+def get_run(run_id: int, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Return one run with per-source outcomes, workflow stats and selected results."""
-    payload = _api().get(f"/api/v1/runs/{run_id}")
+    payload = (_api(workspace) if workspace is not None else _api()).get(f"/api/v1/runs/{run_id}")
     if isinstance(payload, dict) and isinstance(payload.get("run"), dict):
         payload = {**payload, "run": _sanitize_run(payload["run"])}
     return payload
 
 
 @_safe_tool
-def list_items(job_id: Optional[int] = None, source_id: Optional[int] = None, limit: int = 50) -> Dict[str, Any]:
+def list_items(job_id: Optional[int] = None, source_id: Optional[int] = None, limit: int = 50, workspace: Optional[str] = None) -> Dict[str, Any]:
     """List generic stored items for a job or source."""
     params = [f"limit={max(1, min(limit, 500))}"]
     if job_id is not None:
         params.append(f"job_id={job_id}")
     if source_id is not None:
         params.append(f"source_id={source_id}")
-    return _payload(_api().get("/api/v1/items?" + "&".join(params)))
+    return _payload((_api(workspace) if workspace is not None else _api()).get("/api/v1/items?" + "&".join(params)))
 
 
 @_safe_tool
-def list_channels() -> Dict[str, Any]:
+def list_channels(workspace: Optional[str] = None) -> Dict[str, Any]:
     """List delivery channels with masked destination URLs, health and last test/delivery status."""
-    return _payload(_api().get("/api/v1/channels"))
+    return _payload((_api(workspace) if workspace is not None else _api()).get("/api/v1/channels"))
 
 
 @_safe_tool
-def create_channel(name: str, url: str, type: str = "webhook", mode: str = "digest", enabled: bool = True) -> Dict[str, Any]:
-    """Create a delivery channel (Slack, Discord or generic webhook). Generic webhooks return a signing secret once."""
-    return _payload(_api().post("/api/v1/channels", {"name": name, "url": url, "type": type, "mode": mode, "enabled": enabled}))
+def create_channel(name: str, url: str, type: str = "webhook", mode: str = "digest", enabled: bool = True, headers: Optional[Dict[str, str]] = None, template: Optional[str] = None, digest_window_start: Optional[int] = None, digest_window_end: Optional[int] = None, batch_window_minutes: int = 0, rate_limit_per_minute: int = 0, secret_expires_days: Optional[int] = None, workspace: Optional[str] = None) -> Dict[str, Any]:
+    """Create a delivery channel (Slack, Discord or generic webhook). Webhooks can add custom headers, a sandboxed Jinja body template, digest windows/batching and rate limits; headers are encrypted and never returned in clear text. Generic webhooks return a signing secret once."""
+    payload = {"name": name, "url": url, "type": type, "mode": mode, "enabled": enabled, "batch_window_minutes": batch_window_minutes, "rate_limit_per_minute": rate_limit_per_minute}
+    if headers is not None:
+        payload["headers"] = headers
+    if template is not None:
+        payload["template"] = template
+    if digest_window_start is not None:
+        payload["digest_window_start"] = digest_window_start
+    if digest_window_end is not None:
+        payload["digest_window_end"] = digest_window_end
+    if secret_expires_days is not None:
+        payload["secret_expires_days"] = secret_expires_days
+    return _payload((_api(workspace) if workspace is not None else _api()).post("/api/v1/channels", payload))
 
 
 @_safe_tool
@@ -533,65 +559,79 @@ def update_channel(
     type: Optional[str] = None,
     mode: Optional[str] = None,
     enabled: Optional[bool] = None,
+    headers: Optional[Dict[str, str]] = None,
+    template: Optional[str] = None,
+    digest_window_start: Optional[int] = None,
+    digest_window_end: Optional[int] = None,
+    batch_window_minutes: Optional[int] = None,
+    rate_limit_per_minute: Optional[int] = None,
+    secret_expires_days: Optional[int] = None,
+    workspace: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Update a saved channel; omitted fields keep their values. A changed URL must be a valid HTTPS destination."""
+    """Update a saved channel; omitted fields keep their values. A changed URL must be a valid HTTPS destination. Custom headers are encrypted and never returned in clear text."""
     payload = {key: value for key, value in {
         "name": name, "url": url, "type": type, "mode": mode, "enabled": enabled,
+        "headers": headers, "template": template,
+        "digest_window_start": digest_window_start, "digest_window_end": digest_window_end,
+        "batch_window_minutes": batch_window_minutes, "rate_limit_per_minute": rate_limit_per_minute,
+        "secret_expires_days": secret_expires_days,
     }.items() if value is not None}
-    return _payload(_api().patch(f"/api/v1/channels/{channel_id}", payload))
+    return _payload((_api(workspace) if workspace is not None else _api()).patch(f"/api/v1/channels/{channel_id}", payload))
 
 
 @_safe_tool
-def test_channel(channel_id: int) -> Dict[str, Any]:
+def test_channel(channel_id: int, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Send a one-off test message to a channel and report status, HTTP code, timing and error."""
-    return _payload(_api().post(f"/api/v1/channels/{channel_id}/test", {}))
+    return _payload((_api(workspace) if workspace is not None else _api()).post(f"/api/v1/channels/{channel_id}/test", {}))
 
 
 @_safe_tool
-def rotate_channel_secret(channel_id: int) -> Dict[str, Any]:
-    """Rotate the signing secret for a generic webhook channel and return the new secret once."""
-    return _payload(_api().post(f"/api/v1/channels/{channel_id}/rotate-secret", {}))
+def rotate_channel_secret(channel_id: int, overlap_hours: int = 24, expires_days: Optional[int] = None, force: bool = False, workspace: Optional[str] = None) -> Dict[str, Any]:
+    """Rotate the signing secret for a generic webhook channel and return the new secret once. The previous secret stays valid for receiver verification during overlap_hours, then expires."""
+    payload = {"overlap_hours": overlap_hours, "force": force}
+    if expires_days is not None:
+        payload["expires_days"] = expires_days
+    return _payload((_api(workspace) if workspace is not None else _api()).post(f"/api/v1/channels/{channel_id}/rotate-secret", payload))
 
 
 @_safe_tool
-def delete_channel(channel_id: int) -> Dict[str, Any]:
+def delete_channel(channel_id: int, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Delete a delivery channel. Only call when the operator explicitly asks."""
-    return _payload(_api().delete(f"/api/v1/channels/{channel_id}"))
+    return _payload((_api(workspace) if workspace is not None else _api()).delete(f"/api/v1/channels/{channel_id}"))
 
 
 @_safe_tool
-def list_deliveries(limit: int = 50, channel_id: Optional[int] = None, job_id: Optional[int] = None) -> Dict[str, Any]:
-    """List recent delivery attempts with channel/job names, HTTP status, attempts, bytes, duration and errors."""
+def list_deliveries(limit: int = 50, channel_id: Optional[int] = None, job_id: Optional[int] = None, status: Optional[str] = None, date_from: Optional[str] = None, date_to: Optional[str] = None, q: Optional[str] = None, workspace: Optional[str] = None) -> Dict[str, Any]:
+    """List recent delivery attempts with channel/job names, HTTP status, attempts, bytes, duration and errors. Filter by status, date range (YYYY-MM-DD or ISO 8601) or text query."""
     params = [f"limit={max(1, min(limit, 200))}"]
-    if channel_id is not None:
-        params.append(f"channel_id={channel_id}")
-    if job_id is not None:
-        params.append(f"job_id={job_id}")
-    return _payload(_api().get("/api/v1/deliveries?" + "&".join(params)))
+    for key, value in (("channel_id", channel_id), ("job_id", job_id), ("status", status), ("date_from", date_from), ("date_to", date_to), ("q", q)):
+        if value is not None and str(value).strip():
+            params.append(f"{key}={quote(str(value))}")
+    return _payload((_api(workspace) if workspace is not None else _api()).get("/api/v1/deliveries?" + "&".join(params)))
 
 
 @_safe_tool
-def retry_delivery(delivery_id: int) -> Dict[str, Any]:
+def retry_delivery(delivery_id: int, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Requeue a failed or skipped job delivery."""
-    return _payload(_api().post(f"/api/v1/deliveries/{delivery_id}/retry", {}))
+    return _payload((_api(workspace) if workspace is not None else _api()).post(f"/api/v1/deliveries/{delivery_id}/retry", {}))
 
 
 @_safe_tool
-def queue_status() -> Dict[str, Any]:
+def queue_status(workspace: Optional[str] = None) -> Dict[str, Any]:
     """Return pending and sent delivery counts."""
-    return _payload(_delivery_counts(_api()))
+    return _payload(_delivery_counts((_api(workspace) if workspace is not None else _api())))
 
 
 @_safe_tool
-def delete_source(source_id: int) -> Dict[str, Any]:
+def delete_source(source_id: int, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Delete a source and its items. Only call when the operator explicitly asks."""
-    return _payload(_api().delete(f"/api/v1/sources/{source_id}"))
+    return _payload((_api(workspace) if workspace is not None else _api()).delete(f"/api/v1/sources/{source_id}"))
 
 
 @_safe_tool
-def delete_job(job_id: int) -> Dict[str, Any]:
+def delete_job(job_id: int, workspace: Optional[str] = None) -> Dict[str, Any]:
     """Delete a job and its run history. Only call when the operator explicitly asks."""
-    return _payload(_api().delete(f"/api/v1/jobs/{job_id}"))
+    return _payload((_api(workspace) if workspace is not None else _api()).delete(f"/api/v1/jobs/{job_id}"))
 
 
 def main() -> None:

@@ -59,12 +59,12 @@ def workflow_or_400(source: str):
         raise HTTPException(status_code=400, detail={"errors": exc.errors})
 
 
-def sample_items(session: Session, source_id: int, limit: int) -> List[Item]:
+def sample_items(session: Session, source_id: int, limit: int, workspace_id: int | None = None) -> List[Item]:
+    query = select(SampleSnapshot).where(SampleSnapshot.source_id == source_id)
+    if workspace_id is not None:
+        query = query.where(SampleSnapshot.workspace_id == workspace_id)
     snapshot = session.scalars(
-        select(SampleSnapshot)
-        .where(SampleSnapshot.source_id == source_id)
-        .order_by(SampleSnapshot.id.desc())
-        .limit(1)
+        query.order_by(SampleSnapshot.id.desc()).limit(1)
     ).first()
     if snapshot is None:
         return []
@@ -79,6 +79,7 @@ def sample_items(session: Session, source_id: int, limit: int) -> List[Item]:
                 select(ItemModel).where(
                     ItemModel.source_id == source_id,
                     ItemModel.url == item.url,
+                    *([ItemModel.workspace_id == workspace_id] if workspace_id is not None else []),
                 )
             )
             if (

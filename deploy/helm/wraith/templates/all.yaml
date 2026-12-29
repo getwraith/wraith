@@ -1,0 +1,421 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "wraith.fullname" . }}
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  POSTGRES_PASSWORD: {{ .Values.postgres.password | quote }}
+  WRAITH_INTERNAL_TOKEN: {{ .Values.secrets.internalToken | quote }}
+  SESSION_SECRET: {{ .Values.secrets.sessionSecret | quote }}
+  WRAITH_SETUP_TOKEN: {{ .Values.secrets.setupToken | quote }}
+  WRAITH_SCIM_TOKEN: {{ .Values.secrets.scimToken | quote }}
+  OIDC_CLIENT_SECRET: {{ .Values.config.oidcClientSecret | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "wraith.fullname" . }}-postgres
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/component: postgres
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "wraith.fullname" . }}-postgres
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "wraith.fullname" . }}-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: postgres
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: postgres
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      containers:
+        - name: postgres
+          image: {{ include "wraith.image" (list . .Values.postgres.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+            - name: POSTGRES_USER
+              value: {{ .Values.postgres.username | quote }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "wraith.fullname" . }}
+                  key: POSTGRES_PASSWORD
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: pgdata
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.postgres.storageClass }}
+        storageClassName: {{ .Values.postgres.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.postgres.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "wraith.fullname" . }}-tor
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/component: tor
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: socks
+      port: 9050
+      targetPort: 9050
+    - name: control
+      port: 9051
+      targetPort: 9051
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "wraith.fullname" . }}-tor
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: tor
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: tor
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      containers:
+        - name: tor
+          image: {{ include "wraith.image" (list . .Values.tor.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: TOR_CONTROL_PASSWORD
+              value: {{ .Values.tor.controlPassword | quote }}
+          ports:
+            - containerPort: 9050
+            - containerPort: 9051
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "wraith.fullname" . }}-data
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if .Values.persistence.data.storageClass }}
+  storageClassName: {{ .Values.persistence.data.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.data.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "wraith.fullname" . }}-api
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/component: api
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "wraith.fullname" . }}-api
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: api
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: api
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      containers:
+        - name: api
+          image: {{ include "wraith.image" (list . "wraith-api") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 8000
+          env:
+            - name: WRAITH_DATABASE_URL
+              value: "postgresql+psycopg://{{ .Values.postgres.username }}:$(POSTGRES_PASSWORD)@{{ include "wraith.fullname" . }}-postgres:5432/{{ .Values.postgres.database }}"
+            - name: WRAITH_INTERNAL_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: WRAITH_INTERNAL_TOKEN}}
+            - name: SESSION_SECRET
+              valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: SESSION_SECRET}}
+            - name: WRAITH_SETUP_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: WRAITH_SETUP_TOKEN}}
+            - name: WRAITH_SCIM_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: WRAITH_SCIM_TOKEN}}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: POSTGRES_PASSWORD}}
+            - name: TOR_SOCKS
+              value: "socks5h://{{ include "wraith.fullname" . }}-tor:9050"
+            - name: TOR_CONTROL
+              value: "{{ include "wraith.fullname" . }}-tor:9051"
+            - name: WRAITH_PUBLIC_URL
+              value: {{ .Values.config.publicUrl | quote }}
+            - name: COOKIE_SECURE
+              value: {{ .Values.config.cookieSecure | quote }}
+            - name: ALLOW_DIRECT_EGRESS
+              value: {{ .Values.config.allowDirectEgress | quote }}
+            - name: WRAITH_ALLOW_PRIVATE_WEBHOOKS
+              value: {{ .Values.config.allowPrivateWebhooks | quote }}
+            - name: OIDC_ENABLED
+              value: {{ .Values.config.oidcEnabled | quote }}
+            - name: OIDC_ISSUER
+              value: {{ .Values.config.oidcIssuer | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ .Values.config.oidcClientId | quote }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: OIDC_CLIENT_SECRET}}
+            - name: OIDC_ADMIN_GROUPS
+              value: {{ .Values.config.oidcAdminGroups | quote }}
+            - name: OIDC_OPERATOR_GROUPS
+              value: {{ .Values.config.oidcOperatorGroups | quote }}
+            - name: OIDC_ALLOWED_EMAIL_DOMAINS
+              value: {{ .Values.config.oidcAllowedEmailDomains | quote }}
+            - name: OIDC_ACTIVE_CLAIM
+              value: {{ .Values.config.oidcActiveClaim | quote }}
+            - name: WRAITH_HOST
+              value: "0.0.0.0"
+            - name: WRAITH_PORT
+              value: "8000"
+            - name: WRAITH_ORCHESTRATOR_INTERNAL_URL
+              value: "http://{{ include "wraith.fullname" . }}-orchestrator:8080"
+          readinessProbe:
+            httpGet: {path: /api/v1/health, port: 8000}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "wraith.fullname" . }}-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "wraith.fullname" . }}-mcp
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.mcp.type }}
+  selector:
+    app.kubernetes.io/component: mcp
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: {{ .Values.service.mcp.port }}
+      targetPort: 8765
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "wraith.fullname" . }}-mcp
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: mcp
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: mcp
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      containers:
+        - name: mcp
+          image: {{ include "wraith.image" (list . "wraith-mcp") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 8765
+          env:
+            - name: WRAITH_API_INTERNAL_URL
+              value: "http://{{ include "wraith.fullname" . }}-api:8000"
+            - name: WRAITH_INTERNAL_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: WRAITH_INTERNAL_TOKEN}}
+            - name: WRAITH_MCP_HOST
+              value: "0.0.0.0"
+            - name: WRAITH_MCP_PORT
+              value: "8765"
+            - name: WRAITH_MCP_REQUIRE_HTTPS
+              value: {{ .Values.config.mcpRequireHttps | quote }}
+            - name: WRAITH_MCP_PUBLIC_URL
+              value: {{ .Values.config.mcpPublicUrl | quote }}
+            - name: WRAITH_PUBLIC_URL
+              value: {{ .Values.config.publicUrl | quote }}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8765}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "wraith.fullname" . }}-orchestrator
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: orchestrator
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: orchestrator
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      containers:
+        - name: orchestrator
+          image: {{ include "wraith.image" (list . "wraith-orchestrator") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: WRAITH_DATABASE_URL
+              value: "postgres://{{ .Values.postgres.username }}:$(POSTGRES_PASSWORD)@{{ include "wraith.fullname" . }}-postgres:5432/{{ .Values.postgres.database }}?sslmode=disable"
+            - name: WRAITH_API_INTERNAL_URL
+              value: "http://{{ include "wraith.fullname" . }}-api:8000"
+            - name: WRAITH_INTERNAL_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: WRAITH_INTERNAL_TOKEN}}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: POSTGRES_PASSWORD}}
+            - name: WRAITH_ORCHESTRATOR_PORT
+              value: "8080"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "wraith.fullname" . }}-web
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.web.type }}
+  selector:
+    app.kubernetes.io/component: web
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: {{ .Values.service.web.port }}
+      targetPort: 3000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "wraith.fullname" . }}-web
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: web
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: web
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      containers:
+        - name: web
+          image: {{ include "wraith.image" (list . "wraith-web") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 3000
+          env:
+            - name: WRAITH_API_INTERNAL_URL
+              value: "http://{{ include "wraith.fullname" . }}-api:8000"
+            - name: WRAITH_MCP_PUBLIC_URL
+              value: {{ .Values.config.mcpPublicUrl | quote }}
+            - name: WRAITH_INTERNAL_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "wraith.fullname" . }}, key: WRAITH_INTERNAL_TOKEN}}
+            - name: WRAITH_PUBLIC_URL
+              value: {{ .Values.config.publicUrl | quote }}
+            - name: PORT
+              value: "3000"
+            - name: HOSTNAME
+              value: "0.0.0.0"
+{{- if .Values.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "wraith.fullname" . }}
+  labels:
+    {{- include "wraith.labels" . | nindent 4 }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- end }}
+  {{- if .Values.ingress.tlsSecret }}
+  tls:
+    - hosts: [{{ .Values.ingress.host | quote }}]
+      secretName: {{ .Values.ingress.tlsSecret }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "wraith.fullname" . }}-web
+                port:
+                  number: {{ .Values.service.web.port }}
+{{- end }}

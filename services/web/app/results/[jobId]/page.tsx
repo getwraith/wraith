@@ -55,7 +55,7 @@ export default function JobResultsPage() {
     return (
       <>
         <Breadcrumbs items={[{ label: "Results", href: "/results" }, { label: "Unavailable" }]} />
-        <div className="error">{error || "Job results could not be loaded."}</div>
+        <div className="error" role="alert">{error || "Job results could not be loaded."}</div>
       </>
     );
   }
@@ -66,7 +66,7 @@ export default function JobResultsPage() {
       <Breadcrumbs items={[{ label: "Results", href: "/results" }, { label: data.job.name }]} />
       <header className="page-head">
         <div>
-          <h1>{data.job.name}</h1>
+          <h1>Results — {data.job.name}</h1>
           <p>{data.job.description || "Results collected by this job."}</p>
           <div className="row" style={{ marginTop: ".6rem" }}>
             <span className="badge">{data.total} result{data.total === 1 ? "" : "s"}</span>
@@ -80,11 +80,11 @@ export default function JobResultsPage() {
           </div>
         </div>
         <div className="row">
-          <button className="btn" onClick={load}>Reload</button>
+          <button className="btn" type="button" onClick={load}>Reload</button>
           <Link className="btn" href={`/jobs/${data.job.id}`}>Open job</Link>
         </div>
       </header>
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
       {data.truncated && (
         <div className="egress-warning" style={{ marginBottom: ".8rem" }}>
           Showing the newest 1,000 of {data.total} results. Use the search or source filter to narrow the table, or use CSV/JSON export for the filtered result set.

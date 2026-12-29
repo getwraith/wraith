@@ -237,3 +237,49 @@ def test_remote_mcp_allows_configured_public_origin_and_host(monkeypatch):
         assert bad_origin.status_code == 403
         bad_host = client.post("/mcp", headers={**_modern_headers(), "Host": "evil.example"}, json=body)
         assert bad_host.status_code == 421
+
+
+def test_remote_mcp_enforces_workspace_scoped_tokens(monkeypatch):
+    import wraith_mcp.remote as remote
+    from starlette.testclient import TestClient
+
+    async def inner(scope, receive, send):
+        if scope["type"] == "lifespan":
+            while True:
+                message = await receive()
+                if message["type"] == "lifespan.startup":
+                    await send({"type": "lifespan.startup.complete"})
+                elif message["type"] == "lifespan.shutdown":
+                    await send({"type": "lifespan.shutdown.complete"})
+                    return
+        forwarded = dict(scope.get("headers", [])).get(b"x-wraith-workspace", b"").decode()
+        body = b"ok"
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain"), (b"x-forwarded-workspace", forwarded.encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+    def fake_verify(self, supplied):
+        if supplied == "wraith_pat_scoped":
+            return {"user": "u", "user_id": 1, "role": "operator", "permissions": ["workspace:read", "sources:write"], "workspace_id": 2, "active_workspace_id": 2, "workspace_ids": [1, 2]}
+        if supplied == "wraith_pat_all":
+            return {"user": "u", "user_id": 1, "role": "operator", "permissions": ["workspace:read", "sources:write"], "workspace_id": None, "active_workspace_id": 1, "workspace_ids": [1, 2]}
+        return None
+
+    monkeypatch.setattr(remote.RemoteMCPAuthMiddleware, "_verify_personal_token", fake_verify)
+    app = remote.RemoteMCPAuthMiddleware(inner, api_url="http://api.invalid", internal_token="internal")
+
+    with TestClient(app, base_url="http://localhost") as client:
+        # A workspace-scoped token always forwards its workspace and rejects a conflicting client header.
+        ok = client.post("/mcp", headers={"Authorization": "Bearer wraith_pat_scoped", "X-Wraith-Workspace": "2"})
+        assert ok.status_code == 200 and ok.headers["x-forwarded-workspace"] == "2"
+        implicit = client.post("/mcp", headers={"Authorization": "Bearer wraith_pat_scoped"})
+        assert implicit.status_code == 200 and implicit.headers["x-forwarded-workspace"] == "2"
+        conflict = client.post("/mcp", headers={"Authorization": "Bearer wraith_pat_scoped", "X-Wraith-Workspace": "1"})
+        assert conflict.status_code == 403
+
+        # An all-workspaces token can choose an accessible workspace and cannot escape its workspace list.
+        selected = client.post("/mcp", headers={"Authorization": "Bearer wraith_pat_all", "X-Wraith-Workspace": "2"})
+        assert selected.status_code == 200 and selected.headers["x-forwarded-workspace"] == "2"
+        default = client.post("/mcp", headers={"Authorization": "Bearer wraith_pat_all"})
+        assert default.status_code == 200 and default.headers["x-forwarded-workspace"] == "1"
+        denied = client.post("/mcp", headers={"Authorization": "Bearer wraith_pat_all", "X-Wraith-Workspace": "99"})
+        assert denied.status_code == 403

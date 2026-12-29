@@ -1,0 +1,9 @@
+apiVersion: v2
+name: wraith
+description: Self-hosted, MCP-first anonymous web collection with per-workspace isolation.
+type: application
+version: 0.5.0
+appVersion: "0.5.0"
+home: https://github.com/getwraith/wraith
+sources:
+  - https://github.com/getwraith/wraith

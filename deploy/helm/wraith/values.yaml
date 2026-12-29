@@ -1,0 +1,63 @@
+# Pin the app release; all component images share this tag by default.
+image:
+  tag: "0.5.0"
+  pullPolicy: IfNotPresent
+  # Optional registry prefix, e.g. ghcr.io/getwraith
+  registry: ghcr.io/getwraith
+
+postgres:
+  image: wraith-postgres
+  database: wraith
+  username: wraith
+  password: change-me-postgres-password
+  storage: 10Gi
+  storageClass: ""
+
+tor:
+  image: wraith-tor
+  controlPassword: ""
+
+secrets:
+  internalToken: change-me-internal-token
+  sessionSecret: change-me-session-secret
+  setupToken: change-me-setup-token
+  scimToken: ""
+
+config:
+  publicUrl: http://localhost:3000
+  mcpPublicUrl: http://localhost:8765/mcp
+  cookieSecure: "0"
+  allowDirectEgress: "1"
+  allowPrivateWebhooks: "0"
+  oidcEnabled: "0"
+  oidcIssuer: ""
+  oidcClientId: ""
+  oidcClientSecret: ""
+  oidcAdminGroups: ""
+  oidcOperatorGroups: ""
+  oidcAllowedEmailDomains: ""
+  oidcActiveClaim: ""
+  mcpRequireHttps: "0"
+
+persistence:
+  data:
+    size: 2Gi
+    storageClass: ""
+
+resources: {}
+
+ingress:
+  enabled: false
+  className: ""
+  host: wraith.local
+  tlsSecret: ""
+
+# Web and MCP ports are exposed through Services; use ingress/port-forward or
+# your own TLS proxy in production.
+service:
+  web:
+    type: ClusterIP
+    port: 3000
+  mcp:
+    type: ClusterIP
+    port: 8765

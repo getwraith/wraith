@@ -85,7 +85,6 @@ export function JobTimelineGraph({ data }: { data: TimelineData }) {
     <section className="panel graph-panel" aria-label="Job results timeline">
       <div className="graph-head">
         <div>
-          <span className="eyebrow">Activity</span>
           <h2>Results timeline</h2>
           <p className="hint">Selected results per day across the last {data.days} days, stacked by new and existing results.</p>
         </div>
@@ -102,7 +101,7 @@ export function JobTimelineGraph({ data }: { data: TimelineData }) {
           </div>
         </div>
       </div>
-      <div className="timeline-recharts-wrap">
+      <div className="timeline-recharts-wrap" aria-describedby="timeline-data-summary">
         <ResponsiveContainer width="100%" height={240}>
           <BarChart data={points} margin={{ top: 8, right: 28, left: -12, bottom: 4 }} barCategoryGap="18%">
             <CartesianGrid vertical={false} stroke="#20353b" strokeDasharray="3 5" />
@@ -155,6 +154,19 @@ export function JobTimelineGraph({ data }: { data: TimelineData }) {
           No runs recorded in this window yet. Run the job to start filling the timeline.
         </p>
       )}
+      <div className="sr-only" id="timeline-data-summary">
+      <table>
+        <caption>Results per day across the last {data.days} days</caption>
+        <thead><tr><th>Date</th><th>Runs</th><th>Results</th><th>New results</th><th>Existing results</th><th>Found</th></tr></thead>
+        <tbody>
+          {points.filter((point) => point.runs > 0 || point.results > 0).map((point) => (
+            <tr key={point.date}>
+              <td>{point.date}</td><td>{point.runs}</td><td>{point.results}</td><td>{point.resultsNew}</td><td>{point.resultsExisting}</td><td>{point.found}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      </div>
     </section>
   );
 }

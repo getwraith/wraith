@@ -118,38 +118,28 @@ steps:
     assert any("duplicate id" in error for error in validate_workflow(source))
 
 
-def test_limit_is_clamped_and_ai_is_optional():
+def test_limit_is_clamped_and_ai_steps_are_not_supported():
     source = """
 version: 1
 steps:
-  - id: ai
-    type: ai
-    instruction: "Summarise."
   - id: cap
     type: limit
     max: 5000
 """
     result = preview_workflow(load_workflow(source), items())
     assert result["count"] == 4
-    assert result["steps"][0]["skipped_ai"] is True
-    assert result["steps"][1]["max"] == 500
-    assert any("AI step skipped" in warning for warning in result["warnings"])
+    assert result["steps"][0]["max"] == 500
+    assert result["warnings"] == []
 
-
-def test_analyzer_marks_and_filters_items():
-    source = """
+    ai_source = """
 version: 1
 steps:
-  - id: ai
+  - id: enrich
     type: ai
-    keep_unrelated: false
+    instruction: "Summarise."
 """
-    def analyzer(item, options):
-        return {"relevant": item.title.strip().lower().startswith("cel"), "summary": "s"}
-
-    result = run_workflow(load_workflow(source), items(), analyzer=analyzer)
-    assert len(result.items) == 3
-    assert all(item.metadata["analysis"]["relevant"] for item in result.items)
+    errors = validate_workflow(ai_source)
+    assert any("unknown step type" in error and "ai" in error for error in errors)
 
 
 def test_jinja_sandbox_blocks_dunder_and_undefined_errors_are_clear():

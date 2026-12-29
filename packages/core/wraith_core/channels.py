@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import json
 import os
+import re
 import secrets
 import time
 from typing import Any, Dict, Optional
@@ -33,6 +35,7 @@ CHANNEL_TYPE_INFO = {
     },
 }
 SIGNATURE_HEADER = "X-Wraith-Signature"
+SIGNATURE_PREVIOUS_HEADER = "X-Wraith-Signature-Previous"
 TIMESTAMP_HEADER = "X-Wraith-Timestamp"
 DELIVERY_HEADER = "X-Wraith-Delivery"
 EVENT_HEADER = "X-Wraith-Event"
@@ -129,31 +132,41 @@ def webhook_headers(
     delivery_key: Optional[str] = None,
     event: Optional[str] = None,
     timestamp: Optional[int] = None,
+    previous_secret: Optional[str] = None,
+    extra_headers: Optional[Dict[str, str]] = None,
 ) -> Dict[str, str]:
     headers: Dict[str, str] = {
         "Content-Type": "application/json",
         "User-Agent": USER_AGENT,
     }
+    if extra_headers:
+        headers.update(extra_headers)
     if delivery_key:
         headers[DELIVERY_HEADER] = str(delivery_key)
     if event:
         headers[EVENT_HEADER] = str(event)
-    if secret:
+    if secret or previous_secret:
         ts = int(time.time() if timestamp is None else timestamp)
-        headers[TIMESTAMP_HEADER] = str(ts)
-        headers[SIGNATURE_HEADER] = sign_webhook(secret, ts, body)
+        if secret:
+            headers[TIMESTAMP_HEADER] = str(ts)
+            headers[SIGNATURE_HEADER] = sign_webhook(secret, ts, body)
+        if previous_secret:
+            # During rotation overlap the receiver can verify either the new or
+            # the previous key without a flag day.
+            headers[SIGNATURE_PREVIOUS_HEADER] = sign_webhook(previous_secret, ts, body)
     return headers
 
 
 def verify_webhook_signature(
-    secret: str,
+    secret: "str | list[str] | tuple[str, ...] | set[str]",
     headers: Dict[str, Any],
     body: bytes,
     *,
     tolerance_seconds: int = SIGNATURE_TOLERANCE_SECONDS,
     now: Optional[int] = None,
+    previous_secret: Optional[str] = None,
 ) -> bool:
-    """Verify a Wraith webhook signature; handy for receivers and tests."""
+    """Verify a Wraith webhook signature against the current and optional previous key."""
     lowered = {str(key).lower(): str(value) for key, value in headers.items()}
     signature = lowered.get(SIGNATURE_HEADER.lower(), "")
     timestamp = lowered.get(TIMESTAMP_HEADER.lower(), "")
@@ -166,8 +179,91 @@ def verify_webhook_signature(
     current = int(time.time() if now is None else now)
     if tolerance_seconds > 0 and abs(current - ts) > tolerance_seconds:
         return False
-    expected = sign_webhook(secret, timestamp, body)
-    return hmac.compare_digest(expected, signature)
+    keys: list[str] = []
+    if isinstance(secret, str):
+        keys.append(secret)
+    else:
+        keys.extend(str(item) for item in secret if item)
+    if previous_secret:
+        keys.append(previous_secret)
+    previous_signature = lowered.get(SIGNATURE_PREVIOUS_HEADER.lower(), "")
+    for key in keys:
+        expected = sign_webhook(key, timestamp, body)
+        if hmac.compare_digest(expected, signature):
+            return True
+        if previous_signature and hmac.compare_digest(expected, previous_signature):
+            return True
+    return False
+
+
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+_FORBIDDEN_HEADERS = {
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "x-wraith-signature",
+    "x-wraith-signature-previous",
+    "x-wraith-timestamp",
+    "x-wraith-delivery",
+    "x-wraith-event",
+}
+
+
+def normalize_custom_headers(headers: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """Validate custom webhook headers; these values are encrypted at rest."""
+    if not headers:
+        return {}
+    if not isinstance(headers, dict):
+        raise ValueError("Custom headers must be an object of header names to values.")
+    cleaned: Dict[str, str] = {}
+    for raw_name, raw_value in headers.items():
+        name = str(raw_name or "").strip()
+        value = str(raw_value if raw_value is not None else "").strip()
+        if not name or len(name) > 100 or _HEADER_NAME_RE.fullmatch(name) is None:
+            raise ValueError(f"Invalid custom header name: {name or '(empty)'}.")
+        if name.lower() in _FORBIDDEN_HEADERS:
+            raise ValueError(f"Custom header {name} is reserved by Wraith delivery.")
+        if len(value) > 2048 or any(ord(ch) < 32 for ch in value):
+            raise ValueError(f"Invalid value for custom header {name}.")
+        cleaned[name] = value
+    if len(cleaned) > 20:
+        raise ValueError("At most 20 custom headers are supported.")
+    return cleaned
+
+
+def validate_webhook_template(template: Optional[str]) -> Optional[str]:
+    """Compile-check a custom webhook Jinja template (rendered in a sandbox)."""
+    if template is None or not str(template).strip():
+        return None
+    text = str(template)
+    if len(text) > 20000:
+        raise ValueError("Webhook template must be 20,000 characters or fewer.")
+    env = _template_env()
+    try:
+        env.parse(text)
+    except Exception as exc:
+        raise ValueError(f"Invalid webhook template: {exc}") from exc
+    return text
+
+
+def _template_env():
+    from jinja2.sandbox import SandboxedEnvironment
+
+    return SandboxedEnvironment(autoescape=False)
+
+
+def render_webhook_template(template: Optional[str], payload: Dict[str, Any]) -> bytes:
+    """Render a custom webhook body template with the event payload in a sandbox."""
+    if template is None or not str(template).strip():
+        return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    try:
+        rendered = _template_env().from_string(str(template)).render(**payload, payload=payload)
+    except Exception as exc:
+        raise ValueError(f"Webhook template rendering failed: {exc}") from exc
+    return rendered.encode("utf-8")
 
 
 def channel_type_info() -> Dict[str, Dict[str, str]]:

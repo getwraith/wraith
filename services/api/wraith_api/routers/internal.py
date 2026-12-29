@@ -58,6 +58,20 @@ def register_internal_routes(app: FastAPI, factory) -> None:
             result = deliver_event(session, payload, secret=app.state.admin.secret)
             return result
 
+    @app.post("/internal/deliveries/batches/release")
+    def internal_release_batches(_=Depends(require_internal)):
+        from wraith_worker.delivery import release_due_batches
+
+        with factory() as session:
+            return release_due_batches(session, secret=app.state.admin.secret)
+
+    @app.post("/internal/channels/secret-reminders")
+    def internal_secret_reminders(_=Depends(require_internal)):
+        from wraith_worker.delivery import send_secret_expiry_reminders
+
+        with factory() as session:
+            return send_secret_expiry_reminders(session)
+
     @app.post("/internal/auth/verify-token")
     def internal_verify_token(payload: Dict[str, Any], _=Depends(require_internal)):
         from wraith_core.auth import (
@@ -66,7 +80,8 @@ def register_internal_routes(app: FastAPI, factory) -> None:
             intersect_permissions,
             permissions_for_role,
         )
-        from wraith_core.models import ApiToken, User
+        from wraith_core.models import ApiToken, User, Workspace, WorkspaceMember
+        from wraith_core.workspaces import accessible_workspaces, default_workspace_for, membership_permissions
 
         raw = str((payload or {}).get("token") or "")
         if not raw.startswith("wraith_pat_"):
@@ -87,11 +102,26 @@ def register_internal_routes(app: FastAPI, factory) -> None:
             user = session.get(User, token.user_id)
             if user is None or not user.enabled:
                 raise HTTPException(status_code=401, detail="Invalid token.")
+            workspaces = [ws for ws, _ in accessible_workspaces(session, user)]
+            workspace_ids = [ws.id for ws in workspaces]
+            target_workspace = None
+            if token.workspace_id is not None:
+                target_workspace = next((ws for ws in workspaces if ws.id == token.workspace_id), None)
+                if target_workspace is None:
+                    raise HTTPException(status_code=401, detail="Invalid token.")
+            else:
+                target_workspace = default_workspace_for(workspaces)
+                if target_workspace is None:
+                    raise HTTPException(status_code=401, detail="Invalid token.")
+            member = session.get(WorkspaceMember, (target_workspace.id, user.id))
+            if member is None:
+                raise HTTPException(status_code=401, detail="Invalid token.")
             token.last_used_at = now
             session.commit()
-            permissions = effective_permissions(user)
-            role = token.role_override or user.role
+            permissions = membership_permissions(member)
+            role = member.role
             if token.role_override:
+                role = token.role_override
                 permissions = intersect_permissions(permissions, permissions_for_role(token.role_override))
             return {
                 "ok": True,
@@ -99,6 +129,10 @@ def register_internal_routes(app: FastAPI, factory) -> None:
                 "user_id": user.id,
                 "role": role,
                 "permissions": permissions,
+                "workspace_id": token.workspace_id,
+                "active_workspace_id": target_workspace.id,
+                "workspace_ids": workspace_ids,
+                "workspaces": [{"id": ws.id, "name": ws.name, "slug": ws.slug} for ws in workspaces],
             }
 
     @app.get("/internal/outbox")
@@ -111,6 +145,7 @@ def register_internal_routes(app: FastAPI, factory) -> None:
                 "events": [
                     {
                         "id": event.id,
+                        "workspace_id": event.workspace_id,
                         "topic": event.topic,
                         "payload": event.payload,
                         "attempts": event.attempts,

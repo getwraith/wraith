@@ -5,13 +5,22 @@ import logging
 import secrets
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from wraith_core.auth import SESSION_COOKIE, effective_permissions, new_csrf, serializer_for, verify_password
-from wraith_core.models import User, UserInvite, utcnow
+from wraith_core.models import User, UserInvite, Workspace, WorkspaceMember, utcnow
 from wraith_core.setup import ensure_workspace, invite_is_active, workspace_name
+from wraith_core.workspaces import (
+    accessible_workspaces,
+    deprovision_user,
+    ensure_membership,
+    membership_permissions,
+    sync_default_membership,
+    workspace_public,
+)
 from wraith_core.oidc import (
     OIDCConfig,
     OIDCError,
@@ -21,10 +30,11 @@ from wraith_core.oidc import (
     exchange_code,
     fetch_jwks,
     pkce_pair,
+    claims_mark_deprovisioned,
     role_from_claims,
     validate_id_token,
 )
-from wraith_api.deps import record_audit, session_data
+from wraith_api.deps import get_session, record_audit, require_user, session_data
 from wraith_api.schemas import LoginRequest
 
 logger = logging.getLogger(__name__)
@@ -103,25 +113,28 @@ def register_auth_routes(app: FastAPI) -> None:
         return {"ok": True}
 
     @app.get("/api/v1/auth/session")
-    def auth_session(request: Request):
-        data = session_data(request)
-        if not data.get("user"):
+    def auth_session(
+        session: Session = Depends(get_session),
+        actor=Depends(require_user),
+    ):
+        user = session.get(User, int(actor["uid"])) if actor.get("uid") else None
+        if user is None or not user.enabled:
             raise HTTPException(status_code=401, detail="Authentication required.")
-        with request.app.state.session_factory() as session:
-            user = session.get(User, int(data["uid"])) if data.get("uid") else None
-            if user is None:
-                user = session.scalar(select(User).where(User.username == data["user"]))
-            if user is None or not user.enabled:
-                raise HTTPException(status_code=401, detail="Authentication required.")
-            return {
-                "user": user.username,
-                "uid": user.id,
-                "role": user.role,
-                "permissions": effective_permissions(user),
-                "display_name": user.display_name or user.username,
-                "workspace_name": workspace_name(session),
-                "csrf": data.get("csrf", ""),
-            }
+        rows = accessible_workspaces(session, user, include_archived=True)
+        session.commit()
+        return {
+            "user": user.username,
+            "uid": user.id,
+            "role": actor.get("role", user.role),
+            "instance_role": user.role,
+            "permissions": actor.get("permissions") or effective_permissions(user),
+            "display_name": user.display_name or user.username,
+            "workspace_id": actor.get("workspace_id"),
+            "workspace_slug": actor.get("workspace_slug"),
+            "workspace_name": actor.get("workspace_name") or workspace_name(session),
+            "workspaces": [workspace_public(ws, member, include_archived=True) for ws, member in rows],
+            "csrf": actor.get("csrf", ""),
+        }
 
     @app.get("/api/v1/auth/oidc/login")
     def oidc_login(request: Request, next: Optional[str] = None):
@@ -232,16 +245,33 @@ def register_auth_routes(app: FastAPI) -> None:
                 if invite is not None:
                     invite.used_at = utcnow()
                     invite.accepted_by_id = user.id
+                    invite_workspace = session.get(Workspace, invite.workspace_id) if invite.workspace_id else None
+                    ensure_membership(session, invite_workspace.id if invite_workspace else 1, user.id, role=role)
                     record_audit(
                         session,
-                        {"uid": user.id, "user": user.username},
+                        {"uid": user.id, "user": user.username, "workspace_id": invite_workspace.id if invite_workspace else 1},
                         "invite.accept",
                         "invite",
                         invite.id,
-                        {"role": user.role, "method": "oidc"},
+                        {"role": role, "method": "oidc"},
                     )
-                ensure_workspace(session, complete=True)
+                workspace = ensure_workspace(session, complete=True)
+                if user_count == 0:
+                    workspace.owner_id = user.id
+                    sync_default_membership(session, user)
+                elif invite is None:
+                    ensure_membership(session, workspace.id, user.id, role=role)
             else:
+                if cfg.active_claim and claims_mark_deprovisioned(cfg, claims):
+                    if user.enabled:
+                        deprovision_user(
+                            session,
+                            user,
+                            actor={"uid": user.id, "user": user.username},
+                            reason="idp_deprovision",
+                        )
+                        session.commit()
+                    return RedirectResponse("/login?sso_error=1", status_code=302)
                 if not user.enabled:
                     return RedirectResponse("/login?sso_error=1", status_code=302)
                 groups = claims.get(cfg.groups_claim) or []
@@ -252,6 +282,12 @@ def register_auth_routes(app: FastAPI) -> None:
                 user.group_names = [str(group) for group in groups][:50]
                 if cfg.admin_groups or cfg.operator_groups:
                     user.role = role_from_claims(cfg, claims, existing_role=user.role)
+                default_ws = ensure_workspace(session, complete=True)
+                if session.get(WorkspaceMember, (default_ws.id, user.id)) is None:
+                    ensure_membership(session, default_ws.id, user.id, role=user.role)
+                elif user.auth_source == "oidc" and (cfg.admin_groups or cfg.operator_groups):
+                    # Keep the default workspace membership aligned with IdP group roles.
+                    sync_default_membership(session, user)
                 action = "auth.oidc.login"
             user.last_login_at = utcnow()
             record_audit(

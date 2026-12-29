@@ -29,6 +29,7 @@ class InviteCreateIn(BaseModel):
     email: Optional[str] = None
     role: str = "viewer"
     expires_days: int = 7
+    workspace_id: Optional[int] = None
 
 
 class InviteAcceptIn(BaseModel):
@@ -104,6 +105,13 @@ class ChannelIn(BaseModel):
     url: str
     mode: str = "digest"
     enabled: bool = True
+    headers: Optional[Dict[str, str]] = None
+    template: Optional[str] = None
+    digest_window_start: Optional[int] = None
+    digest_window_end: Optional[int] = None
+    batch_window_minutes: int = 0
+    rate_limit_per_minute: int = 0
+    secret_expires_days: Optional[int] = None
 
 
 class ChannelPatch(BaseModel):
@@ -112,6 +120,41 @@ class ChannelPatch(BaseModel):
     url: Optional[str] = None
     mode: Optional[str] = None
     enabled: Optional[bool] = None
+    headers: Optional[Dict[str, str]] = None
+    template: Optional[str] = None
+    digest_window_start: Optional[int] = None
+    digest_window_end: Optional[int] = None
+    batch_window_minutes: Optional[int] = None
+    rate_limit_per_minute: Optional[int] = None
+    secret_expires_days: Optional[int] = None
+
+
+class SecretRotateIn(BaseModel):
+    overlap_hours: int = 24
+    expires_days: Optional[int] = None
+    force: bool = False
+
+
+class WorkspaceIn(BaseModel):
+    name: str
+    slug: Optional[str] = None
+
+
+class WorkspacePatch(BaseModel):
+    name: Optional[str] = None
+    slug: Optional[str] = None
+
+
+class WorkspaceMemberIn(BaseModel):
+    user_id: Optional[int] = None
+    username: Optional[str] = None
+    role: str = "viewer"
+    permissions: Optional[List[str]] = None
+
+
+class WorkspaceMemberPatch(BaseModel):
+    role: Optional[str] = None
+    permissions: Optional[List[str]] = None
 
 
 class UserIn(BaseModel):
@@ -139,6 +182,8 @@ class HandoverIn(BaseModel):
 class TokenIn(BaseModel):
     label: str = ""
     role_override: Optional[str] = None
+    workspace_id: Optional[int] = None
+    all_workspaces: bool = False
 
 
 class ProxyIn(BaseModel):

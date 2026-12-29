@@ -25,8 +25,6 @@ steps:
   - id: dedupe
     type: dedupe
     by: [url, title]
-  - id: ai
-    type: ai
   - id: cap
     type: limit
     max: "{{ inputs.max_items }}"
@@ -153,7 +151,7 @@ def test_sample_refresh_workflow_preview_and_job_trigger(app_and_client, monkeyp
     assert body["sample_freshness"][str(source_id)]["created_at"]
     assert body["steps"][0]["out"] == 2
     assert body["steps"][1]["duplicates"] == 1
-    assert any("AI step skipped" in warning for warning in body["warnings"])
+    assert not any("AI step" in warning for warning in body["warnings"])
 
     job_id = create_job(client, csrf, source_id)
     job_preview = client.post(f"/api/v1/jobs/{job_id}/preview", json={})
@@ -627,7 +625,7 @@ def test_run_errors_and_warnings_are_sanitized_in_api_responses(app_and_client):
             error="ProxyError: SOCKS5 user:secret@proxy.internal:9050 failed",
             warnings=[
                 "EgressError: All egress attempts failed for https://example.com/",
-                "AI step skipped: no model provider configured.",
+                "Upstream step returned HTTP 503 while fetching the page.",
             ],
         )
         session.add(run)
@@ -639,7 +637,7 @@ def test_run_errors_and_warnings_are_sanitized_in_api_responses(app_and_client):
     text = json.dumps({"error": body["error"], "warnings": body["warnings"]}).lower()
     assert "proxy" not in text and "socks" not in text and "egress" not in text and "secret" not in text
     assert body["error"].startswith("The operation could not be completed")
-    assert "AI step skipped" in body["warnings"][1]
+    assert len(body["warnings"]) == 2 and "503" in body["warnings"][1]
     listed = client.get(f"/api/v1/runs?source_id={source_id}").json()["runs"]
     assert listed[0]["error"] == body["error"]
     exported = client.get("/api/v1/runs/export?format=json").json()

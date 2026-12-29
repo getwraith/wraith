@@ -29,7 +29,8 @@ from wraith_core.auth import (
     new_api_token,
     verify_csrf,
 )
-from wraith_core.models import ApiToken, OAuthClient, OAuthCode, User, utcnow
+from wraith_core.models import ApiToken, OAuthClient, OAuthCode, User, Workspace, WorkspaceMember, utcnow
+from wraith_core.workspaces import accessible_workspaces, membership_permissions
 from wraith_api.deps import get_session, record_audit, session_data
 
 
@@ -100,6 +101,8 @@ def _consent_page(
     username: str,
     fields: Dict[str, str],
     csrf_token: str,
+    workspaces: List[Dict[str, Any]],
+    selected_workspace_id: Optional[int] = None,
 ) -> str:
     hidden = "".join(
         f'<input type="hidden" name="{html.escape(name)}" value="{html.escape(value)}">'
@@ -107,6 +110,19 @@ def _consent_page(
     )
     safe_client = html.escape(client_name or "MCP client")
     safe_user = html.escape(username)
+    options = "".join(
+        f'<option value="{int(ws["id"])}"{" selected" if ws["id"] == selected_workspace_id else ""}>'
+        f'{html.escape(str(ws["name"]))} ({html.escape(str(ws.get("role") or "member"))})</option>'
+        for ws in workspaces
+    )
+    workspace_picker = (
+        f'<label class="field" for="workspace_id">Workspace</label>'
+        f'<select id="workspace_id" name="workspace_id">{options}</select>'
+        '<p class="hint">The token can access sources, jobs, channels and data in this workspace only. Use a personal token in Settings to allow all workspaces.</p>'
+        if len(workspaces) > 1
+        else f'<input type="hidden" name="workspace_id" value="{int(workspaces[0]["id"])}">'
+        + f'<p class="hint">Workspace: <span class="who">{html.escape(str(workspaces[0]["name"]))}</span></p>'
+    )
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -118,11 +134,14 @@ def _consent_page(
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0A1114; color: #e6f0ef;
          font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; padding: 24px; }}
-  .card {{ width: min(100%, 440px); background: #101a1e; border: 1px solid #1f3238; border-radius: 18px; padding: 28px; }}
+  .card {{ width: min(100%, 460px); background: #101a1e; border: 1px solid #1f3238; border-radius: 18px; padding: 28px; }}
   .brand {{ font: 600 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .18em; color: #63e6d5; margin-bottom: 18px; }}
   h1 {{ margin: 0 0 8px; font-size: 22px; }}
   p {{ margin: 0 0 12px; color: #9db1b3; }}
   .who {{ color: #e6f0ef; font-weight: 600; }}
+  .field {{ display: block; margin-top: 16px; margin-bottom: 6px; font-size: 13px; color: #c7d6d5; }}
+  select {{ width: 100%; border-radius: 10px; padding: 10px 12px; font: inherit; background: #0b1417; color: #e6f0ef; border: 1px solid #2a4047; }}
+  .hint {{ margin-top: 6px; font-size: 13px; }}
   .actions {{ display: flex; gap: 10px; margin-top: 22px; }}
   button {{ flex: 1; border-radius: 10px; padding: 11px 14px; font: inherit; cursor: pointer; border: 1px solid #2a4047; background: transparent; color: #e6f0ef; }}
   button.primary {{ background: #63e6d5; border-color: #63e6d5; color: #061214; font-weight: 700; }}
@@ -133,10 +152,11 @@ def _consent_page(
     <div class="brand">WRAITH</div>
     <h1>Authorize {safe_client}</h1>
     <p><span class="who">{safe_client}</span> wants to connect to Wraith as <span class="who">{safe_user}</span>.</p>
-    <p>It will inherit your role and permissions, including the ability to inspect pages, manage sources and jobs, and read collected data. You can revoke the token later in Settings.</p>
+    <p>It will inherit your role and permissions in the selected workspace, including the ability to inspect pages, manage sources and jobs, and read collected data. You can revoke the token later in Settings.</p>
     <form method="post" action="/api/v1/oauth/authorize">
       {hidden}
       <input type="hidden" name="csrf_token" value="{html.escape(csrf_token)}">
+      {workspace_picker}
       <div class="actions">
         <button name="decision" value="deny" type="submit">Cancel</button>
         <button name="decision" value="approve" type="submit" class="primary">Authorize</button>
@@ -188,7 +208,7 @@ def register_oauth_routes(app: FastAPI) -> None:
                 redirect_uris.append(uri)
         client_name = str(payload.get("client_name") or "MCP client").strip()[:120] or "MCP client"
         client_id = "wraith_client_" + secrets.token_urlsafe(18)
-        session.add(OAuthClient(client_id=client_id, client_name=client_name, redirect_uris=redirect_uris, created_at=utcnow()))
+        session.add(OAuthClient(workspace_id=1, client_id=client_id, client_name=client_name, redirect_uris=redirect_uris, created_at=utcnow()))
         session.commit()
         return {
             "client_id": client_id,
@@ -237,12 +257,21 @@ def register_oauth_routes(app: FastAPI) -> None:
             "state": state,
             "scope": scope,
         }
+        workspace_rows = accessible_workspaces(session, user)
+        if not workspace_rows:
+            return HTMLResponse("<h1>No workspace is available for this account.</h1>", status_code=403)
+        rendered_workspaces = [
+            {"id": ws.id, "name": ws.name, "role": member.role}
+            for ws, member in workspace_rows
+        ]
         return HTMLResponse(
             _consent_page(
                 client_name=client.client_name or "MCP client",
                 username=user.username,
                 fields=fields,
                 csrf_token=data.get("csrf", ""),
+                workspaces=rendered_workspaces,
+                selected_workspace_id=rendered_workspaces[0]["id"],
             )
         )
 
@@ -272,9 +301,18 @@ def register_oauth_routes(app: FastAPI) -> None:
         code_challenge = str(payload.get("code_challenge") or "")
         if not code_challenge or str(payload.get("code_challenge_method") or "") != "S256":
             return RedirectResponse(_redirect_with(redirect_uri, {"error": "invalid_request", "state": state}), status_code=302)
+        try:
+            selected_workspace_id = int(payload.get("workspace_id") or client.workspace_id or 1)
+        except (TypeError, ValueError):
+            return HTMLResponse("<h1>Invalid workspace</h1>", status_code=400)
+        workspace = session.get(Workspace, selected_workspace_id)
+        member = session.get(WorkspaceMember, (selected_workspace_id, user.id)) if workspace else None
+        if workspace is None or workspace.archived_at is not None or member is None:
+            return HTMLResponse("<h1>You do not have access to that workspace.</h1>", status_code=403)
         raw_code = "wraith_code_" + secrets.token_urlsafe(32)
         session.add(
             OAuthCode(
+                workspace_id=workspace.id,
                 code_hash=hash_api_token(raw_code),
                 client_id=client.client_id,
                 user_id=user.id,
@@ -287,11 +325,11 @@ def register_oauth_routes(app: FastAPI) -> None:
         )
         record_audit(
             session,
-            {"uid": user.id, "user": user.username},
+            {"uid": user.id, "user": user.username, "workspace_id": workspace.id},
             "oauth.authorize",
             "oauth_client",
             client.client_id,
-            {"client_name": client.client_name},
+            {"client_name": client.client_name, "workspace_id": workspace.id},
         )
         session.commit()
         return RedirectResponse(_redirect_with(redirect_uri, {"code": raw_code, "state": state}), status_code=302)
@@ -331,6 +369,7 @@ def register_oauth_routes(app: FastAPI) -> None:
         session.add(
             ApiToken(
                 user_id=user.id,
+                workspace_id=record.workspace_id or 1,
                 label=f"OAuth: {(client.client_name if client else 'MCP client')}"[:100],
                 token_hash=token_hash,
                 prefix=prefix,
@@ -341,11 +380,11 @@ def register_oauth_routes(app: FastAPI) -> None:
         )
         record_audit(
             session,
-            {"uid": user.id, "user": user.username},
+            {"uid": user.id, "user": user.username, "workspace_id": record.workspace_id or 1},
             "oauth.token",
             "oauth_client",
             client_id,
-            {"client_name": client.client_name if client else ""},
+            {"client_name": client.client_name if client else "", "workspace_id": record.workspace_id or 1},
         )
         session.commit()
         return JSONResponse(

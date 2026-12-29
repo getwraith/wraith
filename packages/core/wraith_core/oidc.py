@@ -38,6 +38,7 @@ class OIDCConfig:
     allowed_domains: List[str] = field(default_factory=list)
     auto_provision: bool = True
     groups_claim: str = "groups"
+    active_claim: str = ""
 
     @classmethod
     def from_env(cls) -> "OIDCConfig":
@@ -59,6 +60,7 @@ class OIDCConfig:
             allowed_domains=_csv_env("OIDC_ALLOWED_EMAIL_DOMAINS"),
             auto_provision=os.getenv("OIDC_AUTO_PROVISION", "1").lower() in ("1", "true", "yes", "on"),
             groups_claim=os.getenv("OIDC_GROUPS_CLAIM", "groups"),
+            active_claim=os.getenv("OIDC_ACTIVE_CLAIM", "").strip(),
         )
 
 
@@ -196,3 +198,15 @@ def check_email_domain(cfg: OIDCConfig, claims: Dict[str, Any]) -> None:
         domain = email.rsplit("@", 1)[-1] if "@" in email else ""
         if domain not in {item.lower() for item in cfg.allowed_domains}:
             raise OIDCError("Email domain is not allowed.")
+
+
+def claims_mark_deprovisioned(cfg: OIDCConfig, claims: Dict[str, Any]) -> bool:
+    """Return True when the configured IdP lifecycle claim marks the account inactive."""
+    if not cfg.active_claim or cfg.active_claim not in claims:
+        return False
+    value = claims.get(cfg.active_claim)
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, (int, float)):
+        return value == 0
+    return str(value).strip().lower() in ("false", "0", "inactive", "disabled", "deprovisioned", "suspended", "terminated")

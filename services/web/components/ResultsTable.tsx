@@ -212,7 +212,7 @@ export function ResultsTable({
         {(search || sourceId) && <button className="link-button results-clear" onClick={clearFilters}>Clear filters</button>}
       </div>
       <div className="results-scroll">
-        <table className="table results-table">
+        <table className="table results-table responsive-table">
           <thead>
             <tr>
               <th aria-label="Expand row" />
@@ -282,8 +282,8 @@ function FragmentRow({
   return (
     <>
       <tr className={isOpen ? "result-row-open" : ""}>
-        <td className="result-expand-cell">
-          <button className="icon-button" onClick={onToggle} aria-expanded={isOpen} aria-label={isOpen ? "Hide result details" : "Show result details"}>
+        <td className="result-expand-cell" data-label="Details">
+          <button className="icon-button" type="button" onClick={onToggle} aria-expanded={isOpen} aria-label={isOpen ? "Hide result details" : "Show result details"}>
             {isOpen ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
           </button>
         </td>
@@ -291,19 +291,19 @@ function FragmentRow({
           const raw = valueForColumn(item, column);
           if (column.key === "title") {
             return (
-              <td key={column.key} className="result-title-cell">
+              <td key={column.key} className="result-title-cell" data-label={column.label}>
                 <a href={item.url} target="_blank" rel="noreferrer">{item.title || item.url}</a>
                 {item.content && <div className="small muted item-excerpt">{item.content.slice(0, 180)}</div>}
               </td>
             );
           }
           if (column.key === "fetched_at") {
-            return <td key={column.key} className="small muted result-nowrap">{formatDateTime(item.fetched_at)}</td>;
+            return <td key={column.key} className="small muted result-nowrap" data-label={column.label}>{formatDateTime(item.fetched_at)}</td>;
           }
           if (column.key === "published") {
-            return <td key={column.key} className="small result-nowrap">{raw || "—"}</td>;
+            return <td key={column.key} className="small result-nowrap" data-label={column.label}>{raw || "—"}</td>;
           }
-          return <td key={column.key} className={column.kind === "field" ? "small result-field-cell" : "small"} title={raw}>{raw || <span className="muted">—</span>}</td>;
+          return <td key={column.key} className={column.kind === "field" ? "small result-field-cell" : "small"} data-label={column.label} title={raw}>{raw || <span className="muted">—</span>}</td>;
         })}
       </tr>
       {isOpen && (
@@ -311,7 +311,7 @@ function FragmentRow({
           <td colSpan={columns.length + 1}>
             <div className="result-expanded">
               <div className="result-expanded-meta">
-                <span className="eyebrow">Result detail</span>
+                <strong>Result detail</strong>
                 <div className="row">
                   <a href={item.url} target="_blank" rel="noreferrer" className="small mono">{item.url}</a>
                   {item.run_id && <span className="badge">run #{item.run_id}</span>}

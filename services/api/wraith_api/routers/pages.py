@@ -193,13 +193,16 @@ def register_page_routes(app: FastAPI) -> None:
     def preview_workflow_endpoint(
         payload: WorkflowPreviewIn,
         session: Session = Depends(get_session),
-        _=Depends(require_permission("pages:inspect")),
+        actor=Depends(require_permission("pages:inspect")),
     ):
         workflow = workflow_or_400(payload.workflow)
         items: List[Item] = []
         missing: List[int] = []
+        from wraith_core.models import Source
         for source_id in payload.source_ids:
-            rows = sample_items(session, source_id, payload.sample_limit)
+            if session.get(Source, source_id) is None or session.get(Source, source_id).workspace_id != actor["workspace_id"]:
+                raise HTTPException(status_code=404, detail="Source not found.")
+            rows = sample_items(session, source_id, payload.sample_limit, actor["workspace_id"])
             if not rows:
                 missing.append(source_id)
             items.extend(rows)
@@ -217,7 +220,7 @@ def register_page_routes(app: FastAPI) -> None:
         limit_warnings: List[str] = []
         for source_id in payload.source_ids:
             snapshot = session.scalars(
-                select(SampleSnapshot).where(SampleSnapshot.source_id == source_id).order_by(SampleSnapshot.id.desc()).limit(1)
+                select(SampleSnapshot).where(SampleSnapshot.source_id == source_id, SampleSnapshot.workspace_id == actor["workspace_id"]).order_by(SampleSnapshot.id.desc()).limit(1)
             ).first()
             available = len(snapshot.items or []) if snapshot else 0
             previewed = min(available, payload.sample_limit)

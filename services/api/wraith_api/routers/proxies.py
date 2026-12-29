@@ -19,7 +19,15 @@ from anonymity.proxy_pool import (
 )
 from wraith_core.models import ProxyEndpoint, utcnow
 from wraith_core.secrets import decrypt_secret, encrypt_secret
-from wraith_api.deps import get_session, record_audit, require_permission
+from wraith_api.deps import (
+    ensure_instance_admin,
+    ensure_permission,
+    get_session,
+    record_audit,
+    require_csrf,
+    require_instance_admin,
+    require_permission,
+)
 from wraith_api.schemas import ProxyIn, ProxyPatch
 
 PROTOCOLS = ("http", "https", "socks5")
@@ -162,9 +170,20 @@ def _summary(proxies: List[ProxyEndpoint]) -> Dict[str, Any]:
     }
 
 
+def _instance_proxy_reader(actor: Dict[str, Any] = Depends(require_instance_admin)) -> Dict[str, Any]:
+    ensure_permission(actor, "proxies:manage")
+    return actor
+
+
+def _instance_proxy_writer(actor: Dict[str, Any] = Depends(require_csrf)) -> Dict[str, Any]:
+    ensure_instance_admin(actor)
+    ensure_permission(actor, "proxies:manage")
+    return actor
+
+
 def register_proxy_routes(app: FastAPI) -> None:
     @app.get("/api/v1/proxies")
-    def list_proxies(session: Session = Depends(get_session), _=Depends(require_permission("proxies:manage"))):
+    def list_proxies(session: Session = Depends(get_session), _=Depends(_instance_proxy_reader)):
         proxies = session.scalars(select(ProxyEndpoint).order_by(ProxyEndpoint.name)).all()
         return {
             "proxies": [_proxy_public(proxy) for proxy in proxies],
@@ -175,7 +194,7 @@ def register_proxy_routes(app: FastAPI) -> None:
     def create_proxy(
         payload: ProxyIn,
         session: Session = Depends(get_session),
-        actor=Depends(require_permission("proxies:manage", csrf=True)),
+        actor=Depends(_instance_proxy_writer),
     ):
         name = payload.name.strip()
         _validate_proxy_fields(name, payload.protocol, payload.host.strip(), payload.port)
@@ -210,7 +229,7 @@ def register_proxy_routes(app: FastAPI) -> None:
         proxy_id: int,
         payload: ProxyPatch,
         session: Session = Depends(get_session),
-        actor=Depends(require_permission("proxies:manage", csrf=True)),
+        actor=Depends(_instance_proxy_writer),
     ):
         proxy = session.get(ProxyEndpoint, proxy_id)
         if proxy is None:
@@ -264,7 +283,7 @@ def register_proxy_routes(app: FastAPI) -> None:
     def delete_proxy(
         proxy_id: int,
         session: Session = Depends(get_session),
-        actor=Depends(require_permission("proxies:manage", csrf=True)),
+        actor=Depends(_instance_proxy_writer),
     ):
         proxy = session.get(ProxyEndpoint, proxy_id)
         if proxy is None:
@@ -278,7 +297,7 @@ def register_proxy_routes(app: FastAPI) -> None:
     def test_proxy(
         proxy_id: int,
         session: Session = Depends(get_session),
-        _=Depends(require_permission("proxies:manage")),
+        _=Depends(_instance_proxy_reader),
     ):
         proxy = session.get(ProxyEndpoint, proxy_id)
         if proxy is None:

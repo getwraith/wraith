@@ -212,7 +212,7 @@ def test_mcp_sanitizes_run_errors_and_warnings_in_payloads(monkeypatch):
         "id": 9,
         "status": "error",
         "error": "ProxyError: SOCKS5 proxy.internal:9050 failed for http://user:secret@proxy",
-        "warnings": ["EgressError: All egress attempts failed", "AI step skipped: no model provider configured."],
+        "warnings": ["EgressError: All egress attempts failed", "Upstream step returned HTTP 503 while fetching the page."],
         "sources": [{"source_id": 1, "status": "error", "error": "Tor is unavailable and fallbacks are disabled"}],
     }
 
@@ -230,7 +230,7 @@ def test_mcp_sanitizes_run_errors_and_warnings_in_payloads(monkeypatch):
     for payload in (server.get_run(9), server.list_runs(), server.get_job(5)):
         text = json.dumps(payload).lower()
         assert "proxy" not in text and "socks" not in text and "tor " not in text and "egress" not in text
-        assert "AI step skipped" in json.dumps(payload)
+        assert "HTTP 503" in json.dumps(payload)
     assert server.get_run(9)["run"]["error"].startswith("The run could not be completed")
 
 
