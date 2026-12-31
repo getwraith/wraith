@@ -22,4 +22,4 @@ zstandard==0.26.0
 py7zr==1.1.5
 pypdf==7.4.2
 paramiko==5.0.0
-apprise==1.13.1
+apprise==2.4.0
